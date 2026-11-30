@@ -154,3 +154,21 @@ button, input { font: inherit; }
 .tag-hit { background: #2a3a2f; color: #8fd8a6; }
 .cast-line { font-size: 11px; color: var(--muted); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sub-title { font-size: 12.5px; color: var(--muted); margin: 14px 0 8px; }
+
+/* 播放进度记忆提示行 */
+.resume-tip {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(61, 126, 255, 0.12);
+  border: 1px solid rgba(61, 126, 255, 0.35);
+  color: #cfe0ff;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.resume-restart {
+  color: #7fb0ff;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.resume-restart:hover { color: #a9c9ff; }

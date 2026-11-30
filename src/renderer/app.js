@@ -623,6 +623,45 @@ async function loadSearchMore() {
 }
 
 /* ---------------- 详情 + 播放 ---------------- */
+/* ---------------- 播放进度记忆（按片 + 线路 + 集） ---------------- */
+const POS_KEY = 'tvbox2.pos.v1';
+function posAll() { try { return JSON.parse(localStorage.getItem(POS_KEY) || '{}') || {}; } catch (e) { return {}; } }
+function posGet(k) { const m = posAll(); return m[k] || null; }
+function posSave(k, v) {
+  const m = posAll();
+  m[k] = v;
+  const keys = Object.keys(m);
+  if (keys.length > 400) {
+    keys.sort((a, b) => (m[a].ts || 0) - (m[b].ts || 0));
+    for (const x of keys.slice(0, keys.length - 400)) delete m[x];
+  }
+  try { localStorage.setItem(POS_KEY, JSON.stringify(m)); } catch (e) {}
+}
+function posDel(k) {
+  const m = posAll();
+  if (!m[k]) return;
+  delete m[k];
+  try { localStorage.setItem(POS_KEY, JSON.stringify(m)); } catch (e) {}
+}
+function fmtTime(t) {
+  t = Math.max(0, Math.floor(t || 0));
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  return (h ? (h + ':' + String(m).padStart(2, '0')) : String(m)) + ':' + String(s).padStart(2, '0');
+}
+function saveProgress() {
+  const v = $('#player');
+  if (!v || !S.cur || !S.cur.key) return;
+  const t = v.currentTime || 0;
+  const dur = v.duration || 0;
+  if (!isFinite(t) || t < 5) return;
+  if (dur && isFinite(dur) && t > dur - 25) { posDel(S.cur.key); return; }   // 快看完了就别再记
+  posSave(S.cur.key, {
+    t: Math.round(t), dur: isFinite(dur) ? Math.round(dur) : 0,
+    epIdx: S.cur.epIdx || 0, epName: S.cur.epName || '', name: S.cur.name || '',
+    lineIdx: S.cur.lineIdx || 0, ts: Date.now(),
+  });
+}
+
 async function openDetail(site, it) {
   S.view = 'detail';
   const view = $('#view');
@@ -692,6 +731,9 @@ async function openDetail(site, it) {
     right.append(dirRow);
   }
 
+  const pkey = site.key + '|' + (it.id || it.name);
+  const rec = posGet(pkey);
+
   const playerBox = el('div', 'player-box');
   const video = el('video');
   video.id = 'player';
@@ -699,6 +741,11 @@ async function openDetail(site, it) {
   video.playsInline = true;
   playerBox.append(video);
   right.append(playerBox);
+
+  const resumeTip = el('div', 'resume-tip');
+  resumeTip.style.display = 'none';
+  right.append(resumeTip);
+  S.resumeTip = resumeTip;
 
   const lineRow = el('div', 'line-tabs');
   const epWrap = el('div', 'eps');
@@ -715,39 +762,79 @@ async function openDetail(site, it) {
     epWrap.append(el('div', 'empty', '这个条目没有可播放的地址'));
     return;
   }
-  const playUrl = (url) => startPlay(video, url);
+  const playUrl = (url, ep, idx, lineIdx, resumeT) => startPlay(video, url, {
+    key: pkey, epIdx: idx, epName: (ep && ep.name) || '', name: d.name || '',
+    lineIdx: lineIdx || 0, resumeT: resumeT || 0,
+  });
+
+  // 有断点就默认续播（切到上次的线路和那一集）
+  let startLine = 0;
+  let startOpt = null;
+  if (rec && rec.t > 5) {
+    if (rec.lineIdx && rec.lineIdx < d.sources.length) startLine = rec.lineIdx;
+    startOpt = { startIdx: rec.epIdx || 0, resumeT: rec.t, lineIdx: startLine };
+  }
+
   d.sources.forEach((src, si) => {
-    const tab = el('div', 'chip' + (si === 0 ? ' active' : ''), src.flag);
+    const tab = el('div', 'chip' + (si === startLine ? ' active' : ''), src.flag);
     tab.onclick = () => {
       $$('.line-tabs .chip', lineRow).forEach((x) => x.classList.remove('active'));
       tab.classList.add('active');
-      fillEps(src, epWrap, playUrl);
+      fillEps(src, epWrap, playUrl, { lineIdx: si });
     };
     lineRow.append(tab);
   });
-  fillEps(d.sources[0], epWrap, playUrl);
+  fillEps(d.sources[startLine], epWrap, playUrl, startOpt || { lineIdx: 0 });
 }
 
-function fillEps(src, wrapEl, playUrl) {
+function fillEps(src, wrapEl, playUrl, opt) {
+  opt = opt || {};
   clear(wrapEl);
+  const startIdx = (opt.startIdx != null && opt.startIdx < src.episodes.length) ? opt.startIdx : 0;
   src.episodes.forEach((ep, i) => {
-    const b = el('div', 'ep' + (i === 0 ? ' active' : ''), ep.name || ('第 ' + (i + 1) + ' 集'));
+    const b = el('div', 'ep' + (i === startIdx ? ' active' : ''), ep.name || ('第 ' + (i + 1) + ' 集'));
     b.onclick = () => {
       $$('.eps .ep', wrapEl).forEach((x) => x.classList.remove('active'));
       b.classList.add('active');
-      playUrl(ep.url);
+      playUrl(ep.url, ep, i, opt.lineIdx || 0, 0);
     };
     wrapEl.append(b);
   });
-  if (src.episodes[0]) playUrl(src.episodes[0].url);
+  const ep = src.episodes[startIdx];
+  if (ep) playUrl(ep.url, ep, startIdx, opt.lineIdx || 0, (startIdx === (opt.startIdx || 0) ? (opt.resumeT || 0) : 0));
 }
 
-function startPlay(video, url) {
+function startPlay(video, url, info) {
+  info = info || {};
   if (S.player) { try { S.player.destroy(); } catch (e) {} S.player = null; }
   video.pause();
   video.removeAttribute('src');
   video.load();
   setStatus('播放：' + url.slice(0, 90));
+
+  S.cur = info;
+  const resumeT = info.resumeT || 0;
+
+  const applySeek = () => {
+    if (resumeT > 3) {
+      try { video.currentTime = resumeT; } catch (e) {}
+      if (S.resumeTip) {
+        S.resumeTip.style.display = '';
+        clear(S.resumeTip);
+        S.resumeTip.append(el('span', null, '已从上次看到的 ' + fmtTime(resumeT) + ' 继续播放' + (info.epName ? '（' + info.epName + '）' : '') + ' · '));
+        const restart = el('span', 'resume-restart', '从头播');
+        restart.onclick = () => {
+          try { video.currentTime = 0; } catch (e) {}
+          posDel(info.key);
+          S.resumeTip.style.display = 'none';
+        };
+        S.resumeTip.append(restart);
+      }
+    } else if (S.resumeTip) {
+      S.resumeTip.style.display = 'none';
+    }
+  };
+
   if (/\.m3u8/i.test(url) && window.Hls && window.Hls.isSupported()) {
     const hls = new window.Hls({
       maxBufferLength: 60,
@@ -763,11 +850,22 @@ function startPlay(video, url) {
     hls.on(window.Hls.Events.ERROR, (_e, data) => {
       if (data && data.fatal) setStatus('播放出错：' + (data.details || data.type));
     });
+    hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+      applySeek();
+      video.play().catch(() => {});
+    });
     S.player = hls;
   } else {
     video.src = url;
+    video.onloadedmetadata = () => applySeek();
+    video.play().catch(() => {});
   }
-  video.play().catch(() => {});
+
+  // 进度落盘：每 5 秒一次，暂停时立刻存，播完清掉
+  if (S.saveTimer) clearInterval(S.saveTimer);
+  S.saveTimer = setInterval(saveProgress, 5000);
+  video.onpause = () => saveProgress();
+  video.onended = () => { if (info.key) posDel(info.key); };
 }
 
 /* ---------------- 设置 ---------------- */
