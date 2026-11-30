@@ -111,6 +111,7 @@ const S = {
   list: null,       // 当前分类列表状态
   search: null,
   player: null,
+  nav: [],          // 浏览历史栈（返回上一页用）
 };
 const enabledSites = () => (S.cfg ? S.cfg.sites.filter((s) => s.enabled) : []);
 const siteByKey = (k) => (S.cfg ? S.cfg.sites.find((s) => s.key === k) : null);
@@ -155,8 +156,55 @@ function buildCats() {
 }
 
 /* ---------------- 首页 ---------------- */
-function renderHome() {
+/* ---------------- 浏览历史（返回上一页） ---------------- */
+function navState() {
+  const v = $('#view');
+  const st = { view: S.view, scroll: v ? v.scrollTop : 0, ts: Date.now() };
+  if (S.view === 'bucket') { st.bucket = S.curBucket; st.sub = S.curSub; }
+  else if (S.view === 'search') { st.kw = S.curKw; }
+  else if (S.view === 'detail') { st.siteKey = S.curSiteKey; st.itemId = S.curItemId; }
+  return st;
+}
+
+function navPush() {
+  if (!S.nav) S.nav = [];
+  const st = navState();
+  const last = S.nav[S.nav.length - 1];
+  if (last && last.view === st.view && last.bucket === st.bucket && last.sub === st.sub
+      && last.kw === st.kw && last.siteKey === st.siteKey && last.itemId === st.itemId) { last.scroll = st.scroll; return; }
+  S.nav.push(st);
+  if (S.nav.length > 40) S.nav.shift();
+}
+
+function navBack() {
+  const st = S.nav && S.nav.length ? S.nav.pop() : null;
+  if (!st) { renderHome(true); return; }
+  if (st.view === 'bucket' && S.cats && S.cats.get(st.bucket)) renderBucket(st.bucket, st.sub, true);
+  else if (st.view === 'search' && st.kw) doSearch(st.kw, true);
+  else if (st.view === 'detail' && st.siteKey) {
+    const s = siteByKey(st.siteKey);
+    if (s) { openDetail(s, { id: st.itemId }, { noPush: true, forceT: 0 }); return; }
+    renderHome(true); return;
+  } else renderHome(true);
+  // 列表是重新拉取的，内容长出来之前 scrollTop 会被夹住，所以要持续补几次
+  const target = st.scroll || 0;
+  if (target > 0) {
+    let tries = 0;
+    const restoreScroll = () => {
+      const v = $('#view');
+      if (!v) return;
+      v.scrollTop = target;
+      tries += 1;
+      if (tries < 14 && Math.abs(v.scrollTop - target) > 20) setTimeout(restoreScroll, 260);
+    };
+    setTimeout(restoreScroll, 60);
+  }
+}
+
+function renderHome(fromNav) {
   S.view = 'home';
+  if (!fromNav) S.nav = [];
+  S.curBucket = null; S.curSub = null; S.curKw = null;
   const view = $('#view');
   clear(view);
   setStatus('分类就绪：' + ((S.cfg && S.cfg.sites) ? S.cfg.sites.filter((s) => s.enabled !== false).length : 0) + ' 个站点');
@@ -257,12 +305,22 @@ function subListFor(bucket) {
   return names;
 }
 
-function renderBucket(bucket, sub) {
+function renderBucket(bucket, sub, fromNav) {
+  if (!fromNav) navPush();
   S.view = 'bucket';
+  S.curBucket = bucket;
+  S.curSub = sub;
   const b = S.cats.get(bucket);
   if (!b) return;
   const view = $('#view');
   clear(view);
+
+  // 顶部返回
+  const topBar = el('div', 'top-bar');
+  const backBtnTop = el('button', 'btn ghost back-sm', '← 返回');
+  backBtnTop.onclick = () => navBack();
+  topBar.append(backBtnTop, el('span', 'hint', '回到上一页而不是首页'));
+  view.append(topBar);
 
   // 大类卡片行（可返回切换）
   const cards = el('div', 'cards');
@@ -519,12 +577,19 @@ async function loadKwMore() {
 }
 
 /* ---------------- 搜索 ---------------- */
-async function doSearch(kw) {
+async function doSearch(kw, fromNav) {
+  if (!fromNav) navPush();
   const sites = enabledSites().filter((s) => s.searchable !== false && s.searchable !== 0);
   S.view = 'search';
+  S.curKw = kw;
   S.search = { kw, page: 0, loading: false, done: false, seen: new Set() };
   const view = $('#view');
   clear(view);
+  const topBar = el('div', 'top-bar');
+  const backBtnTop = el('button', 'btn ghost back-sm', '← 返回');
+  backBtnTop.onclick = () => navBack();
+  topBar.append(backBtnTop);
+  view.append(topBar);
   view.append(el('div', 'section-title', '搜索「' + kw + '」 · ' + sites.length + ' 个站点'));
 
   // 本地演员索引命中（站点搜索不认演员名，这里单独补一块）
@@ -664,7 +729,10 @@ function saveProgress() {
 
 async function openDetail(site, it, opt) {
   opt = opt || {};
+  if (!opt.noPush) navPush();
   S.view = 'detail';
+  S.curSiteKey = site && site.key;
+  S.curItemId = it && it.id;
   const view = $('#view');
   clear(view);
   view.onscroll = null;
@@ -674,8 +742,8 @@ async function openDetail(site, it, opt) {
   clear(view);
   if (!r.ok) {
     view.append(el('div', 'empty', '详情读取失败：' + (r.error || '') + (r.preview ? ('（' + r.preview + '）') : '')));
-    const back = el('button', 'btn', '返回');
-    back.onclick = () => renderHome();
+    const back = el('button', 'btn', '← 返回上一页');
+    back.onclick = () => navBack();
     view.append(back);
     return;
   }
@@ -692,10 +760,10 @@ async function openDetail(site, it, opt) {
     poster.append(img);
   } else poster.append(el('div', 'ph', '🎬'));
   left.append(poster);
-  const backBtn = el('button', 'btn', '← 返回');
+  const backBtn = el('button', 'btn', '← 返回上一页');
   backBtn.style.marginTop = '14px';
   backBtn.style.width = '100%';
-  backBtn.onclick = () => (S.view === 'detail' ? renderHome() : null);
+  backBtn.onclick = () => navBack();
   left.append(backBtn);
 
   const right = el('div');
@@ -828,7 +896,7 @@ async function openDetail(site, it, opt) {
       if (Date.now() - t0 > 20000) {
         clearInterval(timer);
         toast('新源 20 秒没播起来，已退回原站点', 4000);
-        openDetail(prevSite, prevIt, { forceT: forceT, epIdx: epIdx });
+        openDetail(prevSite, prevIt, { noPush: true, forceT: forceT, epIdx: epIdx });
       }
     }, 1500);
   };
@@ -885,7 +953,7 @@ async function openDetail(site, it, opt) {
         S.stallSwitches += 1;
         toast('已换到「' + hits[0].s.name + '」的同名片源，进度保留', 4000);
         watchFallback(site, it, Math.max(0, (tNow || 0) - 1), curEpIdx);
-        openDetail(hits[0].s, hits[0].it, { forceT: Math.max(0, (tNow || 0) - 1), epIdx: curEpIdx });
+        openDetail(hits[0].s, hits[0].it, { noPush: true, forceT: Math.max(0, (tNow || 0) - 1), epIdx: curEpIdx });
         return true;
       }
       toast('其他站点没找到同名资源，只能留在当前线路', 3500);
@@ -935,7 +1003,7 @@ async function openDetail(site, it, opt) {
         switchTo(best.si, curT, curEpIdx);
       } else {
         watchFallback(site, it, curT, curEpIdx);
-        openDetail(best.site, best.it, { forceT: curT, epIdx: curEpIdx });
+        openDetail(best.site, best.it, { noPush: true, forceT: curT, epIdx: curEpIdx });
       }
     } catch (e) {
       toast('选源失败：' + String((e && e.message) || e).slice(0, 60), 3500);
@@ -1102,11 +1170,17 @@ function startPlay(video, url, info) {
 }
 
 /* ---------------- 设置 ---------------- */
-function renderSettings() {
+function renderSettings(fromNav) {
+  if (!fromNav) navPush();
   S.view = 'settings';
   const view = $('#view');
   clear(view);
   view.onscroll = null;
+  const topBar = el('div', 'top-bar');
+  const backBtnTop = el('button', 'btn ghost back-sm', '← 返回');
+  backBtnTop.onclick = () => navBack();
+  topBar.append(backBtnTop);
+  view.append(topBar);
   view.append(el('div', 'section-title', '内容过滤'));
   const adultBox = el('div', 'adult-box');
   const adultLab = el('label', 'switch');

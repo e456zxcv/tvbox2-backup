@@ -182,3 +182,8 @@ button, input { font: inherit; }
 .bps.fast { color: #7ee2a8; }
 .bps.mid { color: #ffd479; }
 .bps.slow { color: #ff8a8a; }
+
+/* 浏览历史：顶部返回条 */
+.top-bar { display: flex; align-items: center; gap: 10px; margin: 2px 0 10px; }
+.back-sm { padding: 5px 14px !important; font-size: 13px !important; }
+.top-bar .hint { color: var(--muted, #888); font-size: 12px; }
