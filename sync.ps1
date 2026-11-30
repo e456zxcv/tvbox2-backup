@@ -5,7 +5,7 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $git = 'C:\Program Files\Git\cmd\git.exe'
 
 # 1. 重新生成带日期的备份 zip
-& powershell -NoProfile -File (Join-Path $root 'backup.ps1') | Write-Host
+& pwsh -NoProfile -File (Join-Path $root 'backup.ps1') | Write-Host
 
 # 2. 提交并推送
 Set-Location $root
