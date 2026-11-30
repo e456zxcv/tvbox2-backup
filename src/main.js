@@ -1,0 +1,472 @@
+const { app, BrowserWindow, ipcMain, Menu, session } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const http = require('http');
+const https = require('https');
+const zlib = require('zlib');
+const { URL } = require('url');
+
+// ---------- 便携化：数据目录放在 exe 同级 data 下 ----------
+const exeDir = path.dirname(app.getPath('exe'));
+const DATA_DIR = path.join(exeDir, 'data');
+try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) { /* ignore */ }
+try { app.setPath('userData', DATA_DIR); } catch (e) { /* ignore */ }
+try { app.setPath('sessionData', DATA_DIR); } catch (e) { /* ignore */ }
+
+const CFG_PATH = path.join(DATA_DIR, 'config.json');
+
+const DEFAULT_SITES = [
+];
+
+const DEFAULT_CFG = {
+  version: 1,
+  sites: DEFAULT_SITES,
+  ui: { hideExplain: true, pageSizeHint: 20, adultMode: false },
+};
+
+function loadCfg() {
+  try {
+    const raw = fs.readFileSync(CFG_PATH, 'utf8');
+    const cfg = JSON.parse(raw);
+    if (!Array.isArray(cfg.sites) || !cfg.sites.length) cfg.sites = DEFAULT_SITES.slice();
+    cfg.ui = Object.assign({}, DEFAULT_CFG.ui, cfg.ui || {});
+    return Object.assign({}, DEFAULT_CFG, cfg);
+  } catch (e) {
+    return JSON.parse(JSON.stringify(DEFAULT_CFG));
+  }
+}
+
+function saveCfg(cfg) {
+  fs.mkdirSync(path.dirname(CFG_PATH), { recursive: true });
+  fs.writeFileSync(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+  return true;
+}
+
+// ---------- HTTP ----------
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function httpGet(rawUrl, timeout = 12000) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(rawUrl); } catch (e) { return reject(new Error('URL 无效')); }
+    const mod = u.protocol === 'https:' ? https : http;
+    const opts = {
+      protocol: u.protocol,
+      hostname: u.hostname,
+      port: u.port || undefined,
+      path: u.pathname + u.search,
+      method: 'GET',
+      headers: {
+        'User-Agent': UA,
+        'Accept': 'application/json, text/plain, */*',
+        'Accept-Encoding': 'gzip, deflate',
+        'Referer': u.origin + '/',
+      },
+      timeout,
+      rejectUnauthorized: false,
+    };
+    const req = mod.request(opts, (res) => {
+      let stream = res;
+      const enc = (res.headers['content-encoding'] || '').toLowerCase();
+      if (enc === 'gzip') stream = res.pipe(zlib.createGunzip());
+      else if (enc === 'deflate') stream = res.pipe(zlib.createInflate());
+      const chunks = [];
+      stream.on('data', (c) => chunks.push(c));
+      stream.on('error', reject);
+      stream.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('timeout', () => req.destroy(new Error('请求超时')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function toJson(res) {
+  const text = (res.body || '').trim();
+  if (!text) return { ok: false, error: '空响应', preview: '' };
+  try {
+    return { ok: true, data: JSON.parse(text) };
+  } catch (e) {
+    return { ok: false, error: '接口未返回 JSON', preview: text.slice(0, 120) };
+  }
+}
+
+function normClass(item) {
+  return {
+    id: String(item.type_id ?? item.id ?? item.tid ?? ''),
+    name: String(item.type_name ?? item.name ?? item.title ?? '').trim(),
+    pid: String(item.type_pid ?? '0'),
+  };
+}
+
+function normItem(item) {
+  return {
+    id: String(item.vod_id ?? item.id ?? ''),
+    name: String(item.vod_name ?? item.name ?? '').trim(),
+    pic: String(item.vod_pic ?? item.pic ?? '').trim(),
+    remarks: String(item.vod_remarks ?? item.note ?? '').trim(),
+    typeName: String(item.type_name ?? '').trim(),
+    year: String(item.vod_year ?? '').trim(),
+    area: String(item.vod_area ?? '').trim(),
+    score: String(item.vod_score ?? '').trim(),
+    actor: String(item.vod_actor ?? '').trim(),
+  };
+}
+
+// ---------- 详情解析 + 缓存（列表用 ac=detail 拿海报和剧集，进详情秒开） ----------
+const DETAIL_CACHE = new Map();
+function cacheSet(key, val) {
+  DETAIL_CACHE.set(key, val);
+  if (DETAIL_CACHE.size > 800) DETAIL_CACHE.delete(DETAIL_CACHE.keys().next().value);
+}
+
+function parseDetail(raw, id) {
+  if (!raw) return null;
+  const fromArr = String(raw.vod_play_from || '').split('$$$').map((s) => s.trim());
+  const urlArr = String(raw.vod_play_url || '').split('$$$');
+  const sources = [];
+  for (let i = 0; i < urlArr.length; i++) {
+    const flag = fromArr[i] || ('源' + (i + 1));
+    const eps = String(urlArr[i] || '').split('#').map((s) => {
+      const seg = s.split('$');
+      return { name: (seg[0] || '').trim(), url: (seg.slice(1).join('$') || '').trim() };
+    }).filter((x) => x.url);
+    if (eps.length) sources.push({ flag, episodes: eps });
+  }
+  return {
+    id: String(raw.vod_id ?? id ?? ''),
+    name: String(raw.vod_name || '').trim(),
+    pic: String(raw.vod_pic || '').trim(),
+    remarks: String(raw.vod_remarks || '').trim(),
+    typeName: String(raw.type_name || '').trim(),
+    year: String(raw.vod_year || '').trim(),
+    area: String(raw.vod_area || '').trim(),
+    lang: String(raw.vod_lang || '').trim(),
+    score: String(raw.vod_score || '').trim(),
+    actor: String(raw.vod_actor || '').trim(),
+    director: String(raw.vod_director || '').trim(),
+    content: String(raw.vod_content || raw.vod_blurb || '').replace(/<[^>]+>/g, '').trim(),
+    sources,
+  };
+}
+
+function pageItem(api, raw) {
+  const d = parseDetail(raw, raw.vod_id);
+  if (!d) return null;
+  cacheSet(api + '|' + d.id, d);
+  return {
+    id: d.id, name: d.name, pic: d.pic, remarks: d.remarks,
+    typeName: d.typeName, year: d.year, area: d.area, score: d.score, actor: d.actor,
+  };
+}
+
+async function cmd(api, params) {
+  const qs = new URLSearchParams(params).toString();
+  const sep = api.includes('?') ? '&' : '?';
+  return httpGet(api + sep + qs);
+}
+
+// ---------- IPC ----------
+ipcMain.handle('cfg:load', async () => loadCfg());
+ipcMain.handle('cfg:save', async (_e, cfg) => saveCfg(cfg));
+
+ipcMain.handle('cms:cates', async (_e, { api }) => {
+  const t0 = Date.now();
+  try {
+    const res = await cmd(api, { ac: 'list' });
+    const j = toJson(res);
+    if (!j.ok) return { ok: false, error: j.error, preview: j.preview, ms: Date.now() - t0 };
+    const cls = Array.isArray(j.data.class) ? j.data.class.map(normClass) : [];
+    return { ok: true, classes: cls, total: Number(j.data.total) || 0, ms: Date.now() - t0 };
+  } catch (e) {
+    return { ok: false, error: e.message, ms: Date.now() - t0 };
+  }
+});
+
+ipcMain.handle('cms:page', async (_e, { api, typeId, page, wd }) => {
+  const t0 = Date.now();
+  try {
+    const params = { ac: 'detail', pg: String(page || 1) };
+    if (typeId) params.t = String(typeId);
+    if (wd) params.wd = String(wd);
+    const res = await cmd(api, params);
+    const j = toJson(res);
+    if (!j.ok) return { ok: false, error: j.error, preview: j.preview, ms: Date.now() - t0 };
+    const list = Array.isArray(j.data.list) ? j.data.list.map((raw) => pageItem(api, raw)).filter(Boolean) : [];
+    return {
+      ok: true, items: list,
+      page: Number(j.data.page) || page || 1,
+      pagecount: Number(j.data.pagecount) || 1,
+      total: Number(j.data.total) || list.length,
+      ms: Date.now() - t0,
+    };
+  } catch (e) {
+    return { ok: false, error: e.message, ms: Date.now() - t0 };
+  }
+});
+
+ipcMain.handle('cms:detail', async (_e, { api, id }) => {
+  try {
+    const hit = DETAIL_CACHE.get(api + '|' + String(id));
+    if (hit && hit.sources && hit.sources.length) return { ok: true, item: hit, cached: true };
+    const res = await cmd(api, { ac: 'detail', ids: String(id) });
+    const j = toJson(res);
+    if (!j.ok) return { ok: false, error: j.error, preview: j.preview };
+    const raw = (j.data.list || [])[0];
+    if (!raw) return { ok: false, error: '详情为空' };
+    const item = parseDetail(raw, id);
+    if (item) cacheSet(api + '|' + item.id, item);
+    return { ok: true, item };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+
+// ---------- 演员索引（站点搜索不认演员名，只能本地建索引） ----------
+const AIDX_PATH = path.join(DATA_DIR, 'actor-index.json');
+const AIDX = {
+  films: [], actors: {}, keys: new Set(),
+  meta: { builtAt: 0, sites: {} },
+  loaded: false, dirtyPages: 0,
+};
+let AIDX_JOB = null;
+
+function actorKey(s) {
+  return String(s || '').toLowerCase().replace(/[\s·・.\-_,，、/|'’"()（）\[\]【】]+/g, '');
+}
+function splitActorNames(s) {
+  return String(s || '')
+    .split(/[\/,，、|；;＋+]+/)
+    .map((x) => x.replace(/\[[^\]]*\]/g, '').replace(/（[^）]*）/g, '').trim())
+    .filter((x) => x && x.length <= 18 && !/^(未知|暂无|群演|演员)$/.test(x));
+}
+
+function aidxLoad() {
+  if (AIDX.loaded) return;
+  AIDX.loaded = true;
+  try {
+    const j = JSON.parse(fs.readFileSync(AIDX_PATH, 'utf8'));
+    if (j && Array.isArray(j.films)) {
+      AIDX.films = j.films;
+      AIDX.actors = j.actors || {};
+      AIDX.meta = j.meta || AIDX.meta;
+      for (const f of AIDX.films) AIDX.keys.add(f.s + '|' + f.i);
+    }
+  } catch (e) { /* 首次没有索引文件 */ }
+}
+
+function aidxSave() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    AIDX.meta.builtAt = Date.now();
+    fs.writeFileSync(AIDX_PATH, JSON.stringify({ films: AIDX.films, actors: AIDX.actors, meta: AIDX.meta }), 'utf8');
+    AIDX.dirtyPages = 0;
+    return true;
+  } catch (e) { return false; }
+}
+
+function aidxAddFilm(siteKey, raw) {
+  const id = String(raw.vod_id ?? raw.id ?? '');
+  if (!id) return false;
+  const k = siteKey + '|' + id;
+  if (AIDX.keys.has(k)) return false;
+  const actors = splitActorNames(raw.vod_actor);
+  const idx = AIDX.films.length;
+  AIDX.films.push({
+    s: siteKey, i: id,
+    n: String(raw.vod_name || '').trim(),
+    p: String(raw.vod_pic || '').trim(),
+    t: String(raw.type_name || '').trim(),
+    y: String(raw.vod_year || '').trim(),
+    r: String(raw.vod_remarks || '').trim(),
+    a: actors.slice(0, 4).join(' / '),
+  });
+  AIDX.keys.add(k);
+  for (const a of actors) {
+    const ak = actorKey(a);
+    if (!ak) continue;
+    const arr = AIDX.actors[ak] || (AIDX.actors[ak] = []);
+    if (arr.length < 100) arr.push(idx);
+  }
+  return true;
+}
+
+function aidxStats() {
+  aidxLoad();
+  const sites = Object.entries(AIDX.meta.sites || {}).map(([k, v]) => ({
+    key: k, donePages: v.done || 0, complete: !!v.complete, ps: v.ps || 20, total: v.total || 0,
+  }));
+  return {
+    films: AIDX.films.length,
+    actors: Object.keys(AIDX.actors).length,
+    builtAt: AIDX.meta.builtAt,
+    running: !!AIDX_JOB,
+    sites,
+  };
+}
+
+function aidxSearch(kw, limit = 240) {
+  aidxLoad();
+  const q = actorKey(kw);
+  if (!q || AIDX.films.length === 0) return { ok: true, actorsMatched: [], films: [], indexed: AIDX.films.length };
+  const matched = [];
+  for (const [k, arr] of Object.entries(AIDX.actors)) {
+    if (k.includes(q)) matched.push([k, arr, k === q ? 0 : (k.startsWith(q) ? 1 : 2)]);
+  }
+  matched.sort((a, b) => a[2] - b[2]);
+  if (!matched.length) return { ok: true, actorsMatched: [], films: [], indexed: AIDX.films.length };
+  // 命中的演员名取影片里的原始写法
+  const nameSet = new Set();
+  const out = [];
+  const seenFilm = new Set();
+  for (const [k, arr] of matched.slice(0, 30)) {
+    for (const fi of arr) {
+      const f = AIDX.films[fi];
+      if (!f) continue;
+      const fk = f.s + '|' + f.i;
+      for (const nm of String(f.a || '').split(' / ')) {
+        if (actorKey(nm).includes(q) && nameSet.size < 12) nameSet.add(nm);
+      }
+      if (seenFilm.has(fk)) continue;
+      seenFilm.add(fk);
+      out.push(f);
+      if (out.length >= limit) break;
+    }
+    if (out.length >= limit) break;
+  }
+    return { ok: true, actorsMatched: [...nameSet], films: out, indexed: AIDX.films.length };
+}
+
+function aidxBuild(win, opts = {}) {
+  if (AIDX_JOB) return { started: false, running: true, stats: aidxStats() };
+  aidxLoad();
+  let cfg;
+  try { cfg = loadCfg(); } catch (e) { cfg = DEFAULT_CFG; }
+  const sites = (cfg.sites || []).filter((s) => s.enabled !== false && s.api);
+  const pagesPerSite = Math.max(20, Math.min(3000, Number(opts.pagesPerSite) || 200));
+  const restart = !!opts.restart;
+  const job = { stop: false };
+  AIDX_JOB = job;
+
+  const send = (p) => { try { if (win && !win.isDestroyed()) win.send('actor:progress', p); } catch (e) { /* ignore */ } };
+
+  (async () => {
+    let added = 0;
+    let doneSites = 0;
+    const t0 = Date.now();
+    try {
+      for (const site of sites) {
+        if (job.stop) break;
+        const st = (AIDX.meta.sites || {})[site.key] || (AIDX.meta.sites[site.key] = { done: 0, ps: 20, total: 0, complete: false });
+        if (restart) { st.done = 0; st.complete = false; }
+        if (st.complete && !restart) { doneSites++; continue; }
+
+        // 探测该站每页上限（部分站支持 pagesize=100）
+        let ps = st.ps || 0;
+        if (!ps || restart) {
+          ps = 20;
+          try {
+            const probe = await cmd(site.api, { ac: 'detail', pg: '1', pagesize: '100' });
+            const pj = toJson(probe);
+            if (pj.ok && Array.isArray(pj.data.list) && pj.data.list.length >= 100) ps = 100;
+          } catch (e) { /* 用 20 */ }
+        }
+        st.ps = ps;
+
+        const from = (st.done || 0) + 1;
+        const to = from + pagesPerSite - 1;
+        for (let pg = from; pg <= to; pg++) {
+          if (job.stop) break;
+          let j;
+          try {
+            const r = await cmd(site.api, { ac: 'detail', pg: String(pg), pagesize: String(ps) });
+            j = toJson(r);
+          } catch (e) { j = { ok: false }; }
+          if (!j.ok) { await new Promise((r2) => setTimeout(r2, 400)); continue; }
+          const list = Array.isArray(j.data.list) ? j.data.list : [];
+          if (!list.length) { st.done = pg; st.complete = true; break; }
+          for (const raw of list) { if (aidxAddFilm(site.key, raw)) added++; }
+          st.done = pg;
+          st.total = Number(j.data.total) || st.total;
+          AIDX.dirtyPages++;
+          const totalPages = st.total && ps ? Math.ceil(st.total / ps) : (Number(j.data.pagecount) || 0);
+          if (totalPages && pg >= totalPages) { st.complete = true; }
+          send({
+            site: site.name, siteKey: site.key, page: pg, pagesDone: pg - from + 1,
+            totalPages, added, films: AIDX.films.length, actors: Object.keys(AIDX.actors).length,
+            pct: totalPages ? Math.min(100, Math.round((pg / totalPages) * 100)) : null,
+            elapsed: Math.round((Date.now() - t0) / 1000),
+          });
+          if (AIDX.dirtyPages >= 25) aidxSave();
+          if (st.complete) break;
+        }
+        if (!job.stop) doneSites++;
+        aidxSave();
+        send({ site: site.name, siteKey: site.key, siteFinished: true, added, films: AIDX.films.length, actors: Object.keys(AIDX.actors).length, elapsed: Math.round((Date.now() - t0) / 1000) });
+        await new Promise((r2) => setTimeout(r2, 200));
+      }
+    } catch (e) {
+      send({ error: String(e && e.message || e) });
+    } finally {
+      aidxSave();
+      AIDX_JOB = null;
+      send({ finished: true, stopped: job.stop, added, films: AIDX.films.length, actors: Object.keys(AIDX.actors).length, elapsed: Math.round((Date.now() - t0) / 1000) });
+    }
+  })();
+
+  return { started: true };
+}
+
+ipcMain.handle('actor:stats', async () => aidxStats());
+ipcMain.handle('actor:search', async (_e, { kw, limit }) => aidxSearch(kw, limit));
+ipcMain.handle('actor:build', async (e, opts) => aidxBuild(e.sender, opts || {}));
+ipcMain.handle('actor:stop', async () => { if (AIDX_JOB) { AIDX_JOB.stop = true; return { ok: true, stopping: true }; } return { ok: true, stopping: false }; });
+
+// ---------- window ----------
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 840,
+    minWidth: 1000,
+    minHeight: 640,
+    backgroundColor: '#0d1017',
+    title: 'TVBox 2',
+    show: false,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+  Menu.setApplicationMenu(null);
+  win.once('ready-to-show', () => win.show());
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  return win;
+}
+
+app.whenReady().then(() => {
+  // 给 m3u8/ts 请求补 Referer，规避部分采集站对分片的来源校验
+  try {
+    session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['*://*/*'] }, (details, cb) => {
+      const h = details.requestHeaders;
+      try {
+        if (/\.(m3u8|ts|m4s)(\?|$)/i.test(details.url) && !h.Referer) {
+          h.Referer = new URL(details.url).origin + '/';
+        }
+      } catch (e) { /* ignore */ }
+      cb({ requestHeaders: h });
+    });
+  } catch (e) { /* ignore */ }
+
+  createWindow();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

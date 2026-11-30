@@ -1,0 +1,6 @@
+node_modules/
+data/actor-index.json
+*.exe
+*.log
+backup-*/
+resources/
