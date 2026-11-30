@@ -1,10 +1,10 @@
-const { app, BrowserWindow, ipcMain, Menu, session } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, session, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const zlib = require('zlib');
-const { URL } = require('url');
+const { URL, resolve: resolveUrl } = require('url');
 
 // ---------- 便携化：数据目录放在 exe 同级 data 下 ----------
 const exeDir = path.dirname(app.getPath('exe'));
@@ -166,7 +166,107 @@ async function cmd(api, params) {
   return httpGet(api + sep + qs);
 }
 
+// ---------- 线路测速 ----------
+// 很多片源 CDN 会拒绝 Node 的 TLS 指纹，所以测速走 Electron 的 Chromium 网络栈
+// 用独立 session + 禁缓存，否则会命中播放器已经下过的缓存，测出来虚高
+let speedSession = null;
+function getSpeedSession() {
+  // 与播放器共用默认 session：同一套 DNS/连接，测速结果才和实际播放一致
+  if (!speedSession) speedSession = session.defaultSession;
+  return speedSession;
+}
+
+function netRequest(rawUrl, timeout, maxBytes) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const t0 = Date.now();
+    const finish = (fn, arg) => { if (settled) return; settled = true; clearTimeout(timer); fn(arg); };
+    let req;
+    try {
+      req = net.request({ url: rawUrl, method: 'GET', redirect: 'follow', session: getSpeedSession(), useSessionCookies: false });
+    } catch (e) { return reject(e); }
+    const timer = setTimeout(() => {
+      try { req.abort(); } catch (e) {}
+      finish(reject, new Error('请求超时'));
+    }, timeout);
+    req.setHeader('User-Agent', UA);
+    req.setHeader('Accept', '*/*');
+    req.setHeader('Cache-Control', 'no-cache');
+    req.setHeader('Pragma', 'no-cache');
+    req.setHeader('Referer', (() => { try { return new URL(rawUrl).origin + '/'; } catch (e) { return ''; } })());
+    let got = 0;
+    const chunks = [];
+    req.on('response', (res) => {
+      if (res.statusCode >= 400) {
+        try { req.abort(); } catch (e) {}
+        return finish(reject, new Error('HTTP ' + res.statusCode));
+      }
+      res.on('data', (c) => {
+        got += c.length;
+        chunks.push(c);
+        if (maxBytes && got >= maxBytes) {
+          try { req.abort(); } catch (e) {}
+          finish(resolve, { body: Buffer.concat(chunks).toString('utf8'), bytes: got, ms: Date.now() - t0, status: res.statusCode });
+        }
+      });
+      res.on('end', () => finish(resolve, { body: Buffer.concat(chunks).toString('utf8'), bytes: got, ms: Date.now() - t0, status: res.statusCode }));
+      res.on('error', (e) => finish(reject, e));
+    });
+    req.on('error', (e) => finish(reject, e));
+    req.end();
+  });
+}
+
+async function speedOne(url) {
+  const t0 = Date.now();
+  try {
+    const mf = await netRequest(url, 9000, 256 * 1024);
+    const segs = (mf.body || '').split(/\r?\n/).map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
+    if (!segs.length) return { ok: false, error: '无分片（可能是嵌套 m3u8）', ms: Date.now() - t0 };
+    const abs = (s) => {
+      if (/^\/\//.test(s)) return 'https:' + s;
+      if (!/^http/.test(s)) return resolveUrl(url, s);
+      return s;
+    };
+    // 主列表（只有一个指向子列表的地址）就往下钻一层
+    if (segs.length === 1 && /\.m3u8/i.test(segs[0])) {
+      const sub = abs(segs[0]);
+      if (sub !== url) return speedOne(sub);
+    }
+    // 第一片常被 TCP 预热高估，多抓几片，用后续分片算真实速率
+    const samples = [];
+    let bytes = 0;
+    for (const s of segs.slice(0, 5)) {
+      const r = await netRequest(abs(s), 9000, 2 * 1024 * 1024);
+      samples.push({ b: r.bytes, ms: r.ms });
+      bytes += r.bytes;
+      if (bytes >= 3 * 1024 * 1024 || Date.now() - t0 > 6000) break;
+    }
+    const use = samples.length > 1 ? samples.slice(1) : samples;
+    const sb = use.reduce((a, x) => a + x.b, 0);
+    const sm = use.reduce((a, x) => a + x.ms, 0);
+    const secs = Math.max(sm / 1000, 0.3);
+    const mbps = (sb / 1048576) / secs;
+    // 拿到数据就算可用，速度照实报；几乎拉不到数据的判为连不上
+    if (sb < 50 * 1024) {
+      return { ok: false, error: '分片拉不到', bytes: sb, segs: samples.length, ms: Date.now() - t0, dbg: { n: segs.length, head: (segs[0] || '').slice(0, 80) } };
+    }
+    return { ok: true, bps: Number(mbps.toFixed(2)), bytes: sb, segs: samples.length, ms: Date.now() - t0 };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e).slice(0, 70), ms: Date.now() - t0 };
+  }
+}
+
 // ---------- IPC ----------
+ipcMain.handle('speed:test', async (_e, { entries }) => {
+  const list = (Array.isArray(entries) ? entries : []).slice(0, 12).filter((x) => x && x.url);
+  const res = await Promise.all(list.map(async (x) => {
+    const r = await speedOne(x.url);
+    return Object.assign({ key: x.key }, r);
+  }));
+  return res;
+});
+
 ipcMain.handle('cfg:load', async () => loadCfg());
 ipcMain.handle('cfg:save', async (_e, cfg) => saveCfg(cfg));
 

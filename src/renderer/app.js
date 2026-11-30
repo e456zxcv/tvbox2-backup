@@ -662,7 +662,8 @@ function saveProgress() {
   });
 }
 
-async function openDetail(site, it) {
+async function openDetail(site, it, opt) {
+  opt = opt || {};
   S.view = 'detail';
   const view = $('#view');
   clear(view);
@@ -762,10 +763,16 @@ async function openDetail(site, it) {
     epWrap.append(el('div', 'empty', '这个条目没有可播放的地址'));
     return;
   }
-  const playUrl = (url, ep, idx, lineIdx, resumeT) => startPlay(video, url, {
-    key: pkey, epIdx: idx, epName: (ep && ep.name) || '', name: d.name || '',
-    lineIdx: lineIdx || 0, resumeT: resumeT || 0,
-  });
+  let curEpIdx = 0;
+  let curLine = 0;
+  const playUrl = (url, ep, idx, lineIdx, resumeT) => {
+    if (idx != null) curEpIdx = idx;
+    if (lineIdx != null) curLine = lineIdx;
+    return startPlay(video, url, {
+      key: pkey, epIdx: idx, epName: (ep && ep.name) || '', name: d.name || '',
+      lineIdx: lineIdx || 0, resumeT: resumeT || 0,
+    });
+  };
 
   // 有断点就默认续播（切到上次的线路和那一集）
   let startLine = 0;
@@ -773,18 +780,205 @@ async function openDetail(site, it) {
   if (rec && rec.t > 5) {
     if (rec.lineIdx && rec.lineIdx < d.sources.length) startLine = rec.lineIdx;
     startOpt = { startIdx: rec.epIdx || 0, resumeT: rec.t, lineIdx: startLine };
+    curEpIdx = rec.epIdx || 0;
   }
+  // 跨站换源时带着当前进度进来
+  if (opt.forceT > 5) {
+    startLine = 0;
+    startOpt = { startIdx: opt.epIdx || 0, resumeT: opt.forceT, lineIdx: 0 };
+    curEpIdx = opt.epIdx || 0;
+  }
+  curLine = startLine;
 
+  const lineTabs = [];
   d.sources.forEach((src, si) => {
     const tab = el('div', 'chip' + (si === startLine ? ' active' : ''), src.flag);
     tab.onclick = () => {
       $$('.line-tabs .chip', lineRow).forEach((x) => x.classList.remove('active'));
       tab.classList.add('active');
-      fillEps(src, epWrap, playUrl, { lineIdx: si });
+      curLine = si;
+      fillEps(src, epWrap, playUrl, { lineIdx: si, startIdx: curEpIdx });
     };
+    lineTabs.push(tab);
     lineRow.append(tab);
   });
+
+  // 切线路但保留集数与进度
+  const switchTo = (si, resumeT, epIdx) => {
+    const src = d.sources[si];
+    if (!src) return;
+    $$('.line-tabs .chip', lineRow).forEach((x) => x.classList.remove('active'));
+    if (lineTabs[si]) lineTabs[si].classList.add('active');
+    curLine = si;
+    curEpIdx = epIdx == null ? curEpIdx : epIdx;
+    fillEps(src, epWrap, playUrl, { lineIdx: si, startIdx: curEpIdx, resumeT: resumeT || 0 });
+  };
+
+  // 卡顿自动切源：先试同站其他线路，再跨站找同名
+  S.stallSwitches = 0;
+  S.altTried = false;
+  const normName = (t) => (t || '').replace(/[\s·:：!！?？,，.。()（）\[\]【】\-—_]/g, '');
+  // 换源看门狗：新源 20 秒还没播起来，就退回原来的站
+  const watchFallback = (prevSite, prevIt, forceT, epIdx) => {
+    const t0 = Date.now();
+    const timer = setInterval(() => {
+      if (S.view !== 'detail') { clearInterval(timer); return; }
+      const v = document.querySelector('#player');
+      if (v && (v.currentTime > 1.5 || v.readyState >= 3)) { clearInterval(timer); return; }
+      if (Date.now() - t0 > 20000) {
+        clearInterval(timer);
+        toast('新源 20 秒没播起来，已退回原站点', 4000);
+        openDetail(prevSite, prevIt, { forceT: forceT, epIdx: epIdx });
+      }
+    }, 1500);
+  };
+  const findAlt = async (name, siteKey) => {
+    const sites = enabledSites().filter((s) => s.key !== siteKey);
+    const target = normName(name);
+    const kws = [name];
+    const short = name.split(/[之：:·\-—_（(\[【]/)[0];
+    if (short && short !== name) kws.push(short);
+    if (short && short.length > 5) kws.push(short.slice(0, 4));
+    let hits = [];
+    for (const kw of [...new Set(kws)]) {
+      const res = await Promise.all(sites.map(async (s) => ({ s, r: await api.page({ api: s.api, wd: kw, page: 1 }) })));
+      for (const x of res) {
+        if (!x.r || !x.r.ok) continue;
+        for (const it2 of (x.r.items || [])) {
+          if (adultBlocked(it2)) continue;
+          const nm = normName(it2.name);
+          if (!nm) continue;
+          // 片名常带后缀（如「庆余年之风起沧州」），用包含关系匹配，长度差太大的不要
+          const same = nm === target
+            || (nm.length >= 4 && target.indexOf(nm) >= 0 && target.length - nm.length <= 8)
+            || (target.length >= 4 && nm.indexOf(target) >= 0 && nm.length - target.length <= 4);
+          if (same) hits.push({ s: x.s, it: it2, diff: Math.abs(nm.length - target.length) });
+        }
+      }
+      if (hits.length >= 2) break;
+    }
+    hits.sort((a, b) => a.diff - b.diff);
+    const seen = new Set();
+    return hits.filter((h) => (seen.has(h.s.key) ? false : (seen.add(h.s.key), true)));
+  };
+
+  S.onStall = async (tNow) => {
+    if (S.stallSwitches >= 2) return false;
+    const cand = d.sources.map((s, si) => ({ si, bps: S.bpsOf ? S.bpsOf[si] : null }))
+      .filter((x) => x.si !== curLine && (x.bps == null || x.bps > 0));
+    if (cand.length) {
+      let best = cand[0];
+      for (const c of cand) if ((c.bps || 0) > (best.bps || 0)) best = c;
+      S.stallSwitches += 1;
+      switchTo(best.si, Math.max(0, (tNow || 0) - 1), curEpIdx);
+      toast('线路卡顿，已自动切到「' + d.sources[best.si].flag + '」，进度保留', 3500);
+      return true;
+    }
+    // 同站只有这一条线路：去别的采集站找同名片子
+    if (!S.altTried) {
+      S.altTried = true;
+      setStatus('片源太慢，正在其他站点寻找同名资源…');
+      toast('当前线路太慢，正在其他站点找同一部片…', 4000);
+      const hits = await findAlt(d.name, site.key);
+      if (S.view !== 'detail') return false;
+      if (hits.length) {
+        S.stallSwitches += 1;
+        toast('已换到「' + hits[0].s.name + '」的同名片源，进度保留', 4000);
+        watchFallback(site, it, Math.max(0, (tNow || 0) - 1), curEpIdx);
+        openDetail(hits[0].s, hits[0].it, { forceT: Math.max(0, (tNow || 0) - 1), epIdx: curEpIdx });
+        return true;
+      }
+      toast('其他站点没找到同名资源，只能留在当前线路', 3500);
+      setStatus('播放：' + (S.cur && S.cur.name ? S.cur.name : ''));
+    }
+    return false;
+  };
+
   fillEps(d.sources[startLine], epWrap, playUrl, startOpt || { lineIdx: 0 });
+
+  // 「自动选最快源」：同站各线路 + 其他站同名首集一起测速，挑最快的播
+  const fastBtn = el('button', 'btn fast-src-btn', '⚡ 自动选最快源');
+  fastBtn.title = '对本站各线路和其他站点的同名片源测速，自动跳到最快的那条';
+  lineRow.parentNode.insertBefore(fastBtn, lineRow.nextSibling);
+  fastBtn.onclick = async () => {
+    if (fastBtn.disabled) return;
+    fastBtn.disabled = true;
+    const oldTxt = fastBtn.textContent;
+    fastBtn.textContent = '测速中…（约 10 秒）';
+    try {
+      const list = d.sources.map((s, si) => ({
+        kind: 'cur', si, site, it,
+        flag: s.flag, url: ((s.episodes || [])[0] || {}).url,
+      })).filter((x) => x.url);
+      const hits = await findAlt(d.name, site.key);
+      const alts = [];
+      await Promise.all(hits.slice(0, 5).map(async (h) => {
+        const rr = await api.detail(h.s.api, h.it.id);
+        if (!rr.ok || !rr.item.sources || !rr.item.sources.length) return;
+        const ep = (rr.item.sources[0].episodes || [])[0];
+        if (ep && ep.url) alts.push({ kind: 'alt', site: h.s, it: h.it, flag: h.s.name, url: ep.url });
+      }));
+      const all = list.concat(alts)
+        .filter((x) => x.url && /\.m3u8/i.test(x.url))
+        .map((x, i) => Object.assign(x, { k: String(i) }));
+      if (!all.length) { toast('没有可测速的片源', 3000); return; }
+      fastBtn.textContent = '测速中…（共 ' + all.length + ' 条）';
+      const res = await api.speedTest(all.map((x) => ({ key: x.k, url: x.url })));
+      if (S.view !== 'detail') return;
+      const okOnes = (res || []).filter((r) => r.ok && r.bps > 0).sort((a, b) => b.bps - a.bps);
+      if (!okOnes.length) { toast('所有片源都连不上，稍后再试', 3500); return; }
+      const best = all.find((x) => x.k === okOnes[0].key);
+      const curT = video.currentTime || 0;
+      toast('测速完成：' + okOnes.length + ' 条可用，最快「' + best.flag + '」' + okOnes[0].bps.toFixed(1) + 'M/s', 5000);
+      if (best.kind === 'cur') {
+        if (best.si === curLine) { setStatus('当前线路就是最快的（' + okOnes[0].bps.toFixed(1) + 'M/s）'); return; }
+        switchTo(best.si, curT, curEpIdx);
+      } else {
+        watchFallback(site, it, curT, curEpIdx);
+        openDetail(best.site, best.it, { forceT: curT, epIdx: curEpIdx });
+      }
+    } catch (e) {
+      toast('选源失败：' + String((e && e.message) || e).slice(0, 60), 3500);
+    } finally {
+      fastBtn.disabled = false;
+      fastBtn.textContent = oldTxt;
+    }
+  };
+
+  // 后台给每条线路测速，标在 chip 上；当前线路明显慢时自动换到最快的
+  S.bpsOf = {};
+  const entries = d.sources.map((s, si) => ({ key: si, url: ((s.episodes || [])[0] || {}).url }))
+    .filter((x) => x.url);
+  api.speedTest(entries).then((res) => {
+    if (!res || !res.length) return;
+    if (S.view !== 'detail') return;
+    res.forEach((r) => {
+      const si = Number(r.key);
+      const tab = lineTabs[si];
+      if (!tab) return;
+      if (r.ok && r.bps > 0) {
+        S.bpsOf[si] = r.bps;
+        const tag = el('span', 'bps ' + (r.bps >= 1 ? 'fast' : (r.bps >= 0.4 ? 'mid' : 'slow')),
+          (r.bps >= 1 ? '快 ' : (r.bps >= 0.4 ? '' : '慢 ')) + r.bps.toFixed(1) + 'M');
+        tab.append(tag);
+      } else {
+        S.bpsOf[si] = -1;
+        tab.append(el('span', 'bps slow', '不可用'));
+      }
+    });
+    const curB = S.bpsOf[startLine];
+    let bestSi = -1, bestBps = -1;
+    Object.keys(S.bpsOf).forEach((k) => {
+      const b = S.bpsOf[k];
+      if (b > bestBps) { bestBps = b; bestSi = Number(k); }
+    });
+    const t = video.currentTime || 0;
+    const reallySlow = (curB == null || curB < 0.35 || curB < 0);
+    if (bestSi >= 0 && bestSi !== startLine && reallySlow && bestBps > Math.max(0.5, (curB || 0) * 1.8) && t < 180) {
+      switchTo(bestSi, t, curEpIdx);
+      toast('当前线路只有 ' + (curB > 0 ? curB.toFixed(1) : '0') + 'M，已自动换到更快的「' + d.sources[bestSi].flag + '」', 4000);
+    }
+  }).catch(() => {});
 }
 
 function fillEps(src, wrapEl, playUrl, opt) {
@@ -813,6 +1007,7 @@ function startPlay(video, url, info) {
   setStatus('播放：' + url.slice(0, 90));
 
   S.cur = info;
+  S.netRetry = 0;
   const resumeT = info.resumeT || 0;
 
   const applySeek = () => {
@@ -838,17 +1033,37 @@ function startPlay(video, url, info) {
   if (/\.m3u8/i.test(url) && window.Hls && window.Hls.isSupported()) {
     const hls = new window.Hls({
       maxBufferLength: 60,
-      maxMaxBufferLength: 120,
-      manifestLoadingTimeOut: 25000,
-      manifestLoadingMaxRetry: 6,
-      levelLoadingMaxRetry: 6,
-      fragLoadingMaxRetry: 8,
+      maxMaxBufferLength: 240,
+      backBufferLength: 30,
+      maxStarvationDelay: 2,
+      maxLoadingDelay: 2,
+      manifestLoadingTimeOut: 20000,
+      manifestLoadingMaxRetry: 8,
+      levelLoadingMaxRetry: 8,
+      fragLoadingTimeOut: 16000,
+      fragLoadingMaxRetry: 6,
+      fragLoadingRetryDelay: 600,
+      enableWorker: true,
       abrEwmaDefaultEstimate: 800000,
     });
     hls.loadSource(url);
     hls.attachMedia(video);
     hls.on(window.Hls.Events.ERROR, (_e, data) => {
-      if (data && data.fatal) setStatus('播放出错：' + (data.details || data.type));
+      if (!data) return;
+      if (!data.fatal) return;
+      // 网络错误先原地重试一次，仍失败再走自动切源
+      if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && (S.netRetry || 0) < 1) {
+        S.netRetry = (S.netRetry || 0) + 1;
+        setStatus('网络中断，正在重连…');
+        try { hls.startLoad(); } catch (e) {}
+        return;
+      }
+      setStatus('播放出错：' + (data.details || data.type));
+      if (S.onStall) {
+        const r = S.onStall(video.currentTime || 0);
+        if (r && r.then) r.then((moved) => { if (!moved) S.stallSwitches = 99; });
+        else if (!r) S.stallSwitches = 99;
+      }
     });
     hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
       applySeek();
@@ -861,11 +1076,29 @@ function startPlay(video, url, info) {
     video.play().catch(() => {});
   }
 
-  // 进度落盘：每 5 秒一次，暂停时立刻存，播完清掉
+  // 播放进度落盘：每 5 秒一次，暂停时立刻存，播完清掉
   if (S.saveTimer) clearInterval(S.saveTimer);
   S.saveTimer = setInterval(saveProgress, 5000);
   video.onpause = () => saveProgress();
   video.onended = () => { if (info.key) posDel(info.key); };
+
+  // 卡顿检测：连续 2 次卡顿且持续时间超过 6 秒，就尝试换更快线路
+  video.onwaiting = () => {
+    const s = S.stall || (S.stall = { n: 0, at: Date.now() });
+    s.n += 1;
+    if (s.n === 1) { s.at = Date.now(); setStatus('缓冲中…（已自动切源 ' + (S.stallSwitches || 0) + '/2 次）'); }
+  };
+  video.onplaying = () => {
+    const s = S.stall;
+    if (!s) return;
+    S.stall = null;
+    setStatus('播放：' + url.slice(0, 90));
+    if (s.n >= 2 && Date.now() - s.at > 6000 && S.onStall) {
+      const r = S.onStall(video.currentTime || 0);
+      if (r && r.then) r.then((moved) => { if (!moved) S.stallSwitches = 99; });
+      else if (!r) S.stallSwitches = 99;
+    }
+  };
 }
 
 /* ---------------- 设置 ---------------- */

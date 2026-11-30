@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('api', {
   cates: (api) => ipcRenderer.invoke('cms:cates', { api }),
   page: (p) => ipcRenderer.invoke('cms:page', p),
   detail: (api, id) => ipcRenderer.invoke('cms:detail', { api, id }),
+  speedTest: (entries) => ipcRenderer.invoke('speed:test', { entries }),
   info: () => ipcRenderer.invoke('app:info'),
   actorStats: () => ipcRenderer.invoke('actor:stats'),
   actorSearch: (kw) => ipcRenderer.invoke('actor:search', { kw }),
