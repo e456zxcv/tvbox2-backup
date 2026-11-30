@@ -25,4 +25,4 @@ Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $out -Compression
 
 Write-Host ("备份包已生成：" + $out)
 Write-Host ("大小：" + [math]::Round((Get-Item -LiteralPath $out).Length / 1KB, 1) + " KB")
-Write-Host "上传到 https://github.com/e456zxcv/tvbox2-backup/upload/main 即可（Add file → Upload files）"
+Write-Host "下一步：运行 sync.ps1 即可自动提交并推送到 https://github.com/e456zxcv/tvbox2-backup"
