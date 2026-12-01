@@ -893,10 +893,14 @@ async function openDetail(site, it, opt) {
     if (lineTabs[si]) lineTabs[si].classList.add('active');
     curLine = si;
     curEpIdx = epIdx == null ? curEpIdx : epIdx;
+    // 手动换了一次线路，把卡顿计数和一次性提示复位，但仍不会自动跨站跳
+    S.stallSwitches = 0;
+    S.stallHinted = false;
+    S.stall = null;
     fillEps(src, epWrap, playUrl, { lineIdx: si, startIdx: curEpIdx, resumeT: resumeT || 0 });
   };
 
-  // 卡顿自动切源：先试同站其他线路，再跨站找同名
+  // 卡顿处理：只在用户手动测过速的情况下，同片换一次线路
   S.stallSwitches = 0;
   S.altTried = false;
   const normName = (t) => (t || '').replace(/[\s·:：!！?？,，.。()（）\[\]【】\-—_]/g, '');
@@ -945,122 +949,83 @@ async function openDetail(site, it, opt) {
   };
 
   S.onStall = async (tNow) => {
-    if (S.stallSwitches >= 2) return false;
-    const cand = d.sources.map((s, si) => ({ si, bps: S.bpsOf ? S.bpsOf[si] : null }))
-      .filter((x) => x.si !== curLine && (x.bps == null || x.bps > 0));
-    if (cand.length) {
-      let best = cand[0];
-      for (const c of cand) if ((c.bps || 0) > (best.bps || 0)) best = c;
-      S.stallSwitches += 1;
-      switchTo(best.si, Math.max(0, (tNow || 0) - 1), curEpIdx);
-      toast('线路卡顿，已自动切到「' + d.sources[best.si].flag + '」，进度保留', 3500);
-      return true;
-    }
-    // 同站只有这一条线路：去别的采集站找同名片子
-    if (!S.altTried) {
-      S.altTried = true;
-      setStatus('片源太慢，正在其他站点寻找同名资源…');
-      toast('当前线路太慢，正在其他站点找同一部片…', 4000);
-      const hits = await findAlt(d.name, site.key);
-      if (S.view !== 'detail') return false;
-      if (hits.length) {
-        S.stallSwitches += 1;
-        toast('已换到「' + hits[0].s.name + '」的同名片源，进度保留', 4000);
-        watchFallback(site, it, Math.max(0, (tNow || 0) - 1), curEpIdx);
-        openDetail(hits[0].s, hits[0].it, { noPush: true, forceT: Math.max(0, (tNow || 0) - 1), epIdx: curEpIdx });
-        return true;
+    if (S.stallSwitches >= 1) return false;
+    // 只有用户手动测过速、有真实速度数据时，才在同一部片里换一次线路；
+    // 绝不跨站跳转 —— 跨站换片正是之前「卡住就来回跳」的根源。
+    const hasBps = S.bpsOf && Object.keys(S.bpsOf).length > 0;
+    if (!hasBps) {
+      if (!S.stallHinted) {
+        S.stallHinted = true;
+        toast('当前线路偏慢，可点「🔍 测线路速度」看看其他线路；程序不会自动切', 4500);
       }
-      toast('其他站点没找到同名资源，只能留在当前线路', 3500);
-      setStatus('播放：' + (S.cur && S.cur.name ? S.cur.name : ''));
+      return false;
     }
-    return false;
+    const cand = d.sources.map((s, si) => ({ si, bps: S.bpsOf[si] }))
+      .filter((x) => x.si !== curLine && x.bps > 0);
+    if (!cand.length) return false;
+    let best = cand[0];
+    for (const c of cand) if (c.bps > best.bps) best = c;
+    S.stallSwitches += 1;
+    switchTo(best.si, Math.max(0, (tNow || 0) - 1), curEpIdx);
+    toast('线路卡顿，已换到同片的「' + d.sources[best.si].flag + '」线路，进度保留', 3500);
+    return true;
   };
 
   fillEps(d.sources[startLine], epWrap, playUrl, startOpt || { lineIdx: 0 });
 
-  // 「自动选最快源」：同站各线路 + 其他站同名首集一起测速，挑最快的播
-  const fastBtn = el('button', 'btn fast-src-btn', '⚡ 自动选最快源');
-  fastBtn.title = '对本站各线路和其他站点的同名片源测速，自动跳到最快的那条';
+  // 「测线路速度」：手动测速，只在本站各线路标签上标速度，绝不自动切换或跳转
+  S.bpsOf = {};
+  const lineTabsSafe = () => (typeof lineTabs !== 'undefined' && lineTabs ? lineTabs : []);
+  const paintBps = (rows) => {
+    const tabs = lineTabsSafe();
+    rows.forEach((r) => {
+      const tab = tabs[r.si];
+      if (!tab) return;
+      const old = tab.querySelector('.bps');
+      if (old) old.remove();
+      if (r.ok && r.bps > 0) {
+        S.bpsOf[r.si] = r.bps;
+        tab.append(el('span', 'bps ' + (r.bps >= 1 ? 'fast' : (r.bps >= 0.4 ? 'mid' : 'slow')),
+          (r.bps >= 1 ? '快 ' : (r.bps >= 0.4 ? '' : '慢 ')) + r.bps.toFixed(1) + 'M'));
+      } else {
+        S.bpsOf[r.si] = -1;
+        tab.append(el('span', 'bps slow', '连不上'));
+      }
+    });
+  };
+  const fastBtn = el('button', 'btn fast-src-btn', '🔍 测线路速度');
+  fastBtn.title = '手动测速：只标注各线路速度，不会自动切换，也不会跳到别的页面';
   lineRow.parentNode.insertBefore(fastBtn, lineRow.nextSibling);
   fastBtn.onclick = async () => {
     if (fastBtn.disabled) return;
     fastBtn.disabled = true;
     const oldTxt = fastBtn.textContent;
-    fastBtn.textContent = '测速中…（约 10 秒）';
     try {
-      const list = d.sources.map((s, si) => ({
-        kind: 'cur', si, site, it,
-        flag: s.flag, url: ((s.episodes || [])[0] || {}).url,
-      })).filter((x) => x.url);
-      const hits = await findAlt(d.name, site.key);
-      const alts = [];
-      await Promise.all(hits.slice(0, 5).map(async (h) => {
-        const rr = await api.detail(h.s.api, h.it.id);
-        if (!rr.ok || !rr.item.sources || !rr.item.sources.length) return;
-        const ep = (rr.item.sources[0].episodes || [])[0];
-        if (ep && ep.url) alts.push({ kind: 'alt', site: h.s, it: h.it, flag: h.s.name, url: ep.url });
-      }));
-      const all = list.concat(alts)
-        .filter((x) => x.url && /\.m3u8/i.test(x.url))
-        .map((x, i) => Object.assign(x, { k: String(i) }));
-      if (!all.length) { toast('没有可测速的片源', 3000); return; }
-      fastBtn.textContent = '测速中…（共 ' + all.length + ' 条）';
-      const res = await api.speedTest(all.map((x) => ({ key: x.k, url: x.url })));
+      const entries = d.sources.map((s, si) => ({ si, flag: s.flag, url: ((s.episodes || [])[0] || {}).url }))
+        .filter((x) => x.url);
+      if (!entries.length) { toast('没有可测速的线路', 3000); return; }
+      fastBtn.textContent = '测速中…（共 ' + entries.length + ' 条）';
+      const res = await api.speedTest(entries.map((x) => ({ key: String(x.si), url: x.url })));
       if (S.view !== 'detail') return;
-      const okOnes = (res || []).filter((r) => r.ok && r.bps > 0).sort((a, b) => b.bps - a.bps);
-      if (!okOnes.length) { toast('所有片源都连不上，稍后再试', 3500); return; }
-      const best = all.find((x) => x.k === okOnes[0].key);
-      const curT = video.currentTime || 0;
-      toast('测速完成：' + okOnes.length + ' 条可用，最快「' + best.flag + '」' + okOnes[0].bps.toFixed(1) + 'M/s', 5000);
-      if (best.kind === 'cur') {
-        if (best.si === curLine) { setStatus('当前线路就是最快的（' + okOnes[0].bps.toFixed(1) + 'M/s）'); return; }
-        switchTo(best.si, curT, curEpIdx);
-      } else {
-        watchFallback(site, it, curT, curEpIdx);
-        openDetail(best.site, best.it, { noPush: true, forceT: curT, epIdx: curEpIdx });
-      }
+      const rows = entries.map((x) => {
+        const r = (res || []).find((y) => String(y.key) === String(x.si)) || {};
+        return { si: x.si, flag: x.flag, ok: !!(r.ok && r.bps > 0), bps: r.bps || 0 };
+      });
+      paintBps(rows);
+      const okOnes = rows.filter((r) => r.ok).sort((a, b) => b.bps - a.bps);
+      if (!okOnes.length) { toast('所有线路都连不上，稍后再试', 3500); return; }
+      const best = okOnes[0];
+      toast('测速完成：' + okOnes.length + '/' + rows.length + ' 条可用，最快是「' + best.flag + '」' + best.bps.toFixed(1) + 'M。点该线路即可切换，不会自动跳', 6000);
     } catch (e) {
-      toast('选源失败：' + String((e && e.message) || e).slice(0, 60), 3500);
+      toast('测速失败：' + String((e && e.message) || e).slice(0, 60), 3500);
     } finally {
       fastBtn.disabled = false;
       fastBtn.textContent = oldTxt;
     }
   };
 
-  // 后台给每条线路测速，标在 chip 上；当前线路明显慢时自动换到最快的
-  S.bpsOf = {};
-  const entries = d.sources.map((s, si) => ({ key: si, url: ((s.episodes || [])[0] || {}).url }))
-    .filter((x) => x.url);
-  api.speedTest(entries).then((res) => {
-    if (!res || !res.length) return;
-    if (S.view !== 'detail') return;
-    res.forEach((r) => {
-      const si = Number(r.key);
-      const tab = lineTabs[si];
-      if (!tab) return;
-      if (r.ok && r.bps > 0) {
-        S.bpsOf[si] = r.bps;
-        const tag = el('span', 'bps ' + (r.bps >= 1 ? 'fast' : (r.bps >= 0.4 ? 'mid' : 'slow')),
-          (r.bps >= 1 ? '快 ' : (r.bps >= 0.4 ? '' : '慢 ')) + r.bps.toFixed(1) + 'M');
-        tab.append(tag);
-      } else {
-        S.bpsOf[si] = -1;
-        tab.append(el('span', 'bps slow', '不可用'));
-      }
-    });
-    const curB = S.bpsOf[startLine];
-    let bestSi = -1, bestBps = -1;
-    Object.keys(S.bpsOf).forEach((k) => {
-      const b = S.bpsOf[k];
-      if (b > bestBps) { bestBps = b; bestSi = Number(k); }
-    });
-    const t = video.currentTime || 0;
-    const reallySlow = (curB == null || curB < 0.35 || curB < 0);
-    if (bestSi >= 0 && bestSi !== startLine && reallySlow && bestBps > Math.max(0.5, (curB || 0) * 1.8) && t < 180) {
-      switchTo(bestSi, t, curEpIdx);
-      toast('当前线路只有 ' + (curB > 0 ? curB.toFixed(1) : '0') + 'M，已自动换到更快的「' + d.sources[bestSi].flag + '」', 4000);
-    }
-  }).catch(() => {});
+  // 不再自动测速、不再自动切源：速度只在用户点「测线路速度」时获取，
+  // 这样不会出现详情页里线路来回跳、甚至跳到别的片子上的情况。
 }
 
 function fillEps(src, wrapEl, playUrl, opt) {
@@ -1168,7 +1133,7 @@ function startPlay(video, url, info) {
   video.onwaiting = () => {
     const s = S.stall || (S.stall = { n: 0, at: Date.now() });
     s.n += 1;
-    if (s.n === 1) { s.at = Date.now(); setStatus('缓冲中…（已自动切源 ' + (S.stallSwitches || 0) + '/2 次）'); }
+    if (s.n === 1) { s.at = Date.now(); setStatus('缓冲中…'); }
   };
   video.onplaying = () => {
     const s = S.stall;
