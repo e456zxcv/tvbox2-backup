@@ -864,10 +864,11 @@ async function openDetail(site, it, opt) {
     startOpt = { startIdx: rec.epIdx || 0, resumeT: rec.t, lineIdx: startLine };
     curEpIdx = rec.epIdx || 0;
   }
-  // 跨站换源时带着当前进度进来
+  // 跨站换源时带着当前进度进来（并支持指定换到哪条线路）
   if (opt.forceT > 5) {
-    startLine = 0;
-    startOpt = { startIdx: opt.epIdx || 0, resumeT: opt.forceT, lineIdx: 0 };
+    const sl = (opt.lineIdx != null && opt.lineIdx < d.sources.length) ? opt.lineIdx : 0;
+    startLine = sl;
+    startOpt = { startIdx: opt.epIdx || 0, resumeT: opt.forceT, lineIdx: sl };
     curEpIdx = opt.epIdx || 0;
   }
   curLine = startLine;
@@ -1021,6 +1022,111 @@ async function openDetail(site, it, opt) {
     } finally {
       fastBtn.disabled = false;
       fastBtn.textContent = oldTxt;
+    }
+  };
+
+  // ---- 全部线路汇总：本站各线路 + 其他站同名片源线路，平铺成一个列表自己挑 ----
+  const allBox = el('div', 'all-lines');
+  const allHead = el('div', 'sec-title', '全部线路');
+  const allTip = el('div', 'muted', '这里的线路来自本站各条线路和其他站点的同名片源。速度需要点按钮才测，测完按快慢排在上面；点哪一条就播哪一条，不会自动跳。');
+  const allBar = el('div', 'row');
+  const collectBtn = el('button', 'btn', '🔎 测速并排序');
+  const allCount = el('span', 'muted', '正在汇集其他站点的线路…');
+  allBar.append(collectBtn, allCount);
+  const allList = el('div', 'all-line-list');
+  allBox.append(allHead, allTip, allBar, allList);
+  fastBtn.parentNode.insertBefore(allBox, fastBtn.nextSibling);
+
+  let allRows = [];
+  let allLoaded = false;
+  const paintAll = (rows) => {
+    clear(allList);
+    if (!rows.length) { allList.append(el('div', 'muted', '没有可用的线路')); return; }
+    rows.forEach((x) => {
+      const b = el('button', 'btn all-line-item');
+      const nameEl = el('span', 'all-line-name', (x.isCur ? '★ 本站 ' : '') + x.siteName + ' · ' + x.flag);
+      const sp = el('span', 'all-line-speed');
+      if (x.bps == null) sp.textContent = '未测';
+      else if (x.bps > 0) {
+        sp.textContent = (x.bps >= 1 ? '快 ' : '慢 ') + x.bps.toFixed(1) + 'M';
+        sp.classList.add(x.bps >= 1 ? 'fast' : (x.bps >= 0.4 ? 'mid' : 'slow'));
+      } else { sp.textContent = '连不上'; sp.classList.add('slow'); }
+      b.append(nameEl, sp);
+      b.onclick = () => {
+        const t = video.currentTime || 0;
+        if (x.isCur) {
+          switchTo(x.lineIdx, t, curEpIdx);
+          setStatus('已切到本站线路「' + x.flag + '」');
+        } else {
+          openDetail(x.site, x.it, { noPush: true, forceT: t, epIdx: curEpIdx, lineIdx: x.lineIdx });
+        }
+      };
+      allList.append(b);
+    });
+  };
+
+  const gatherAll = async () => {
+    const rows = [];
+    d.sources.forEach((s, si) => {
+      const eps = s.episodes || [];
+      const ep = eps[Math.min(curEpIdx, eps.length - 1)] || eps[0];
+      if (ep && ep.url) rows.push({ site, siteName: site.name, it, lineIdx: si, flag: s.flag, url: ep.url, isCur: true, bps: null });
+    });
+    try {
+      const hits = await findAlt(d.name, site.key);
+      const jobs = hits.slice(0, 8).map((h) => (async () => {
+        const rr = await api.detail(h.s.api, h.it.id);
+        if (!rr.ok || !rr.item.sources) return [];
+        const list = [];
+        rr.item.sources.slice(0, 4).forEach((s, si) => {
+          const eps = s.episodes || [];
+          const ep = eps[Math.min(curEpIdx, eps.length - 1)] || eps[0];
+          if (ep && ep.url && /\.m3u8/i.test(ep.url)) {
+            list.push({ site: h.s, siteName: h.s.name, it: h.it, lineIdx: si, flag: s.flag, url: ep.url, isCur: false, bps: null });
+          }
+        });
+        return list;
+      })());
+      const more = await Promise.all(jobs);
+      more.forEach((l) => { l.forEach((x) => rows.push(x)); });
+    } catch (e) { /* 汇总失败不影响本地线路 */ }
+    const seen = {};
+    allRows = rows.filter((x) => {
+      const k = (x.url || '').split('?')[0];
+      if (!k || seen[k]) return false;
+      seen[k] = 1; return true;
+    }).slice(0, 30);
+    allLoaded = true;
+    paintAll(allRows);
+    allCount.textContent = '共 ' + allRows.length + ' 条（未测速）';
+  };
+  // 进详情后稍等再静默汇总（不测速、不跳转），先让片子播起来，别抢带宽
+  setTimeout(() => { if (S.view === 'detail' && !allLoaded) gatherAll(); }, 3500);
+
+  collectBtn.onclick = async () => {
+    if (collectBtn.disabled) return;
+    collectBtn.disabled = true;
+    const oldTxt = collectBtn.textContent;
+    try {
+      if (!allLoaded) await gatherAll();
+      if (!allRows.length) { toast('没有可测速的线路', 3000); return; }
+      collectBtn.textContent = '测速中…（' + allRows.length + ' 条）';
+      const res = await api.speedTest(allRows.map((x, i) => ({ key: String(i), url: x.url })));
+      if (S.view !== 'detail') return;
+      allRows.forEach((x, i) => {
+        const r = (res || []).find((y) => String(y.key) === String(i)) || {};
+        x.bps = (r.ok && r.bps > 0) ? r.bps : -1;
+      });
+      allRows.sort((a, b) => (b.bps > 0 ? b.bps : -1) - (a.bps > 0 ? a.bps : -1));
+      paintAll(allRows);
+      const okOnes = allRows.filter((x) => x.bps > 0);
+      allCount.textContent = okOnes.length ? ('可用 ' + okOnes.length + '/' + allRows.length + '，最快在第一条') : ('全部连不上（' + allRows.length + ' 条）');
+      toast(okOnes.length ? ('测速完成，最快：' + okOnes[0].siteName + ' · ' + okOnes[0].flag + ' ' + okOnes[0].bps.toFixed(1) + 'M，点它就播') : '所有线路都连不上', 5000);
+    } catch (e) {
+      toast('测速失败：' + String((e && e.message) || e).slice(0, 60), 3500);
+    } finally {
+      collectBtn.disabled = false;
+      collectBtn.textContent = oldTxt;
     }
   };
 
