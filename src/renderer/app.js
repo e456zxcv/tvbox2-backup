@@ -116,9 +116,22 @@ const S = {
 const enabledSites = () => (S.cfg ? S.cfg.sites.filter((s) => s.enabled) : []);
 const siteByKey = (k) => (S.cfg ? S.cfg.sites.find((s) => s.key === k) : null);
 
+/* ---------------- 主题 ---------------- */
+const THEMES = [
+  { key: 'dark', name: '深色（默认）', colors: ['#0d1017', '#151a24', '#4f8cff'] },
+  { key: 'light', name: '浅色（白天）', colors: ['#f5f7fb', '#ffffff', '#2f6fe4'] },
+  { key: 'black', name: '纯黑（关灯）', colors: ['#000000', '#0a0a0a', '#4f8cff'] },
+  { key: 'green', name: '墨绿（老派）', colors: ['#0a1411', '#0f1d18', '#3fae82'] },
+];
+const themeKey = (k) => (THEMES.some((t) => t.key === k) ? k : 'dark');
+function applyTheme(k) {
+  document.documentElement.setAttribute('data-theme', themeKey(k));
+}
+
 /* ---------------- 启动 ---------------- */
 async function boot() {
   S.cfg = await api.loadCfg();
+  applyTheme(S.cfg && S.cfg.ui ? S.cfg.ui.theme : 'dark');
   renderHome();
   // 后台拉分类
   refreshCates(false);
@@ -1181,6 +1194,35 @@ function renderSettings(fromNav) {
   backBtnTop.onclick = () => navBack();
   topBar.append(backBtnTop);
   view.append(topBar);
+  view.append(el('div', 'section-title', '界面主题'));
+  const themeBox = el('div', 'theme-box');
+  const themeLab = el('label', '', '配色');
+  const themeSel = el('select');
+  for (const t of THEMES) {
+    const o = el('option', '', t.name);
+    o.value = t.key;
+    themeSel.append(o);
+  }
+  themeSel.value = themeKey(S.cfg && S.cfg.ui ? S.cfg.ui.theme : 'dark');
+  const swatch = el('span', 'theme-swatch');
+  const paintSwatch = (t) => {
+    clear(swatch);
+    for (const c of (t || THEMES[0]).colors) { const i = el('i'); i.style.background = c; swatch.append(i); }
+  };
+  paintSwatch(THEMES.find((t) => t.key === themeSel.value) || THEMES[0]);
+  themeSel.onchange = async () => {
+    const k = themeKey(themeSel.value);
+    S.cfg.ui = S.cfg.ui || {};
+    S.cfg.ui.theme = k;
+    applyTheme(k);
+    paintSwatch(THEMES.find((t) => t.key === k));
+    await api.saveCfg(S.cfg);
+    toast('主题已切换：' + THEMES.find((t) => t.key === k).name);
+  };
+  themeBox.append(themeLab, themeSel, swatch);
+  view.append(themeBox);
+  view.append(el('div', 'loading', '切换后立即生效并写入配置，下次启动还是这个配色。'));
+
   view.append(el('div', 'section-title', '内容过滤'));
   const adultBox = el('div', 'adult-box');
   const adultLab = el('label', 'switch');
