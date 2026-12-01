@@ -94,6 +94,38 @@ html[data-theme="black"] {
   --shadow: rgba(0,0,0,.7);
 }
 
+/* 粉色：浅粉 */
+html[data-theme="pink"] {
+  --bg: #fdf2f6;
+  --bar: #fbe8ef;
+  --panel: #ffffff;
+  --panel2: #fceef4;
+  --line: #f0d3e0;
+  --text: #32232b;
+  --muted: #8a6e7a;
+  --soft: #59424e;
+  --accent: #e2578f;
+  --accent2: #ef7ba8;
+  --onaccent: #fff;
+  --hoverfg: #b52e68;
+  --topbar: rgba(255,246,250,.95);
+  --input: #ffffff;
+  --chip: #fbe9f1;
+  --active: #fbd6e6;
+  --active-card: #fde1ec;
+  --thumb: #f4e2ea;
+  --ph: #c5a3b2;
+  --ep-fg: #4a3540;
+  --toast: #ffffff;
+  --castbg: #fceef4;
+  --hitbg: #fbe4ee;
+  --hitfg: #9c3d64;
+  --infobg: rgba(226,87,143,.09);
+  --infoline: rgba(226,87,143,.30);
+  --infofg: #a83a68;
+  --shadow: rgba(120,50,80,.16);
+}
+
 /* 墨绿：老派 */
 html[data-theme="green"] {
   --bg: #10201a;

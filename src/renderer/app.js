@@ -120,6 +120,7 @@ const siteByKey = (k) => (S.cfg ? S.cfg.sites.find((s) => s.key === k) : null);
 const THEMES = [
   { key: 'dark', name: '深色（默认）', colors: ['#0d1017', '#151a24', '#4f8cff'] },
   { key: 'light', name: '浅色（白天）', colors: ['#f5f7fb', '#ffffff', '#2f6fe4'] },
+  { key: 'pink', name: '粉色（浅粉）', colors: ['#fdf2f6', '#ffffff', '#e2578f'] },
   { key: 'black', name: '纯黑（关灯）', colors: ['#000000', '#0a0a0a', '#4f8cff'] },
   { key: 'green', name: '墨绿（老派）', colors: ['#0a1411', '#0f1d18', '#3fae82'] },
 ];
