@@ -29,6 +29,12 @@ function loadCfg() {
     const raw = fs.readFileSync(CFG_PATH, 'utf8');
     const cfg = JSON.parse(raw);
     if (!Array.isArray(cfg.sites) || !cfg.sites.length) cfg.sites = DEFAULT_SITES.slice();
+    // 老配置自动补齐新内置站点（已存在的 key 不动，保留用户的启用/停用选择）
+    var have = {};
+    cfg.sites.forEach(function (s) { if (s && s.key) have[s.key] = 1; });
+    DEFAULT_SITES.forEach(function (d) {
+      if (!have[d.key]) cfg.sites.push(JSON.parse(JSON.stringify(d)));
+    });
     cfg.ui = Object.assign({}, DEFAULT_CFG.ui, cfg.ui || {});
     return Object.assign({}, DEFAULT_CFG, cfg);
   } catch (e) {
