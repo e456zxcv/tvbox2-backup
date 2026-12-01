@@ -42,10 +42,11 @@ const SUBS = {
     { name: '动画', re: /动画|动漫/ }, { name: '古装', re: /古装|武侠/ },
   ],
   伦理片: [
-    { name: '韩国伦理', re: /^韩国/ }, { name: '日本伦理', re: /^日本/ },
-    { name: '西方伦理', re: /^西方|^欧美/ }, { name: '港台三级', re: /^港台|三级/ },
-    { name: '写真热舞', re: /^写真|热舞|图集/ }, { name: '里番动漫', re: /^里番/ },
-    { name: '伦理片', re: /^伦理(片)?$/ }, { name: '其他伦理', re: /伦理|三级|写真/ },
+    { name: '香港', re: /^港台|香港|港产/ }, { name: '台湾', re: /台湾|臺灣/ },
+    { name: '东南亚', re: /东南亚|菲律宾|泰国|越南|新马/ },
+    { name: '欧美', re: /^西方|^欧美/ }, { name: '日韩', re: /^日本|^韩国|^日韩/ },
+    { name: '写真热舞', re: /^写真|热舞|图集/ }, { name: '里番动漫', re: /^里番|成人动漫/ },
+    { name: '其他伦理', re: /伦理|三级/ },
   ],
   电视剧: [
     { name: '国产', re: /国产|大陆/ }, { name: '香港', re: /香港|港澳|港剧/ }, { name: '台湾', re: /台湾|台剧/ },
@@ -64,6 +65,16 @@ const SUBS = {
   体育: [{ name: '足球', re: /足球/ }, { name: '篮球', re: /篮球/ }, { name: '网球', re: /网球/ }, { name: '台球', re: /台球|斯诺克/ }, { name: '其他', re: /其他|综合/ }, { name: 'UFC', re: /UFC|MMA|格斗|拳击|搏击/i }],
   纪录片: [{ name: '纪录片', re: /纪录|记录|纪实/ }],
   少儿: [{ name: '少儿', re: /少儿|儿童|亲子/ }],
+};
+
+// 伦理片按地区筛：源站只有"港台三级/西方伦理/日本伦理"这类粗分类，
+// 更细的地区只能靠影片的 vod_area 字段自己过滤。
+const ETH_AREA = {
+  '香港': /香港|港/,
+  '台湾': /台湾|臺灣|台/,
+  '东南亚': /菲律宾|泰国|越南|印尼|印度尼西亚|新加坡|马来|缅甸|柬埔寨|老挝/,
+  '欧美': /美国|法国|英国|德国|意大利|西班牙|葡萄牙|荷兰|比利时|丹麦|瑞典|挪威|芬兰|瑞士|奥地利|加拿大|澳大利亚|新西兰|巴西|墨西哥|阿根廷|波兰|捷克|匈牙利|俄罗斯|西德|欧洲/,
+  '日韩': /日本|韩国|日韩/,
 };
 
 function bucketOf(name) {
@@ -359,7 +370,7 @@ function renderBucket(bucket, sub, fromNav) {
     const siteObj = isSite ? siteByKey(siteKey) : null;
     const chip = el('div', 'chip' + (sub === name ? ' active' : ''), isSite ? ('来源·' + (siteObj ? siteObj.name : siteKey)) : name);
     const m = isSite ? null : b.subs.get(name);
-    if (m) chip.append(el('span', 'c', String(m.size)));
+    if (m && !(bucket === '伦理片' && ETH_AREA[name])) chip.append(el('span', 'c', String(m.size)));
     chip.onclick = () => renderBucket(bucket, name);
     chips.append(chip);
   }
@@ -384,6 +395,10 @@ function renderBucket(bucket, sub, fromNav) {
     return;
   }
 
+  if (bucket === '伦理片' && ETH_AREA[sub]) {
+    view.append(el('div', 'hint-line', '按影片的「地区」字段筛选：汇总各站真人伦理片后只留地区属于「' + sub + '」的。源站没有这么细的分类，切换后要翻几页才凑齐，第一次会慢一点。'));
+  }
+
   const grid = el('div', 'grid');
   view.append(grid);
   const more = el('div', 'loading', '');
@@ -398,6 +413,18 @@ function renderBucket(bucket, sub, fromNav) {
 function listTargets(bucket, sub) {
   const b = S.cats.get(bucket);
   const out = [];
+  // 伦理片的地区子类：把各站的真人伦理分类全扫一遍，再按 vod_area 过滤
+  if (bucket === '伦理片' && ETH_AREA[sub]) {
+    for (const [sn, m] of b.subs) {
+      if (!sn || /写真|热舞|里番|动漫|无码|無码/.test(sn)) continue;
+      for (const [siteKey, tids] of m) {
+        const site = siteByKey(siteKey);
+        if (!site || !site.enabled) continue;
+        for (const tid of tids) out.push({ site, typeId: tid, areaRe: ETH_AREA[sub] });
+      }
+    }
+    return out;
+  }
   if (sub && sub.startsWith('@site:')) {
     const key = sub.slice(6);
     const site = siteByKey(key);
@@ -439,6 +466,7 @@ async function loadListMore() {
     if (!r.ok) continue;
     for (const it of (r.items || [])) {
       if (adultBlocked(it)) continue;
+      if (t.areaRe && !t.areaRe.test(String(it.area || ''))) continue;
       const key = t.site.key + ':' + it.id;
       if (L.seen.has(key)) continue;
       L.seen.add(key);
@@ -456,6 +484,14 @@ async function loadListMore() {
   const fail = results.filter(({ r }) => !r.ok).length;
 
   L.more.textContent = '';
+  // 地区筛选会把大部分条目筛掉，一页常常没几条；自动再翻一轮补上
+  if (added < 6 && anyMore && L.grid.children.length < 16 && (L.auto || 0) < 2 && L.sub && ETH_AREA[L.sub]) {
+    L.auto = (L.auto || 0) + 1;
+    L.loading = false;
+    L.more.append(el('div', 'loading', '正在往后翻页补足条目…'));
+    setTimeout(() => { if (S.view === 'bucket' && S.list === L) loadListMore(); }, 0);
+    return;
+  }
   if (!added && !L.grid.children.length && adultModeOn()) {
     L.done = true;
     L.loading = false;
