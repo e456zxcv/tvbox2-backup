@@ -147,6 +147,8 @@ function parseDetail(raw, id) {
     typeName: String(raw.type_name || '').trim(),
     year: String(raw.vod_year || '').trim(),
     area: String(raw.vod_area || '').trim(),
+    pubdate: String(raw.vod_pubdate || '').trim(),
+    time: String(raw.vod_time || '').trim(),
     lang: String(raw.vod_lang || '').trim(),
     score: String(raw.vod_score || '').trim(),
     actor: String(raw.vod_actor || '').trim(),
@@ -162,7 +164,8 @@ function pageItem(api, raw) {
   cacheSet(api + '|' + d.id, d);
   return {
     id: d.id, name: d.name, pic: d.pic, remarks: d.remarks,
-    typeName: d.typeName, year: d.year, area: d.area, score: d.score, actor: d.actor,
+    typeName: d.typeName, year: d.year, area: d.area, pubdate: d.pubdate, time: d.time,
+    score: d.score, actor: d.actor,
   };
 }
 

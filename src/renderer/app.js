@@ -42,6 +42,7 @@ const SUBS = {
     { name: '动画', re: /动画|动漫/ }, { name: '古装', re: /古装|武侠/ },
   ],
   伦理片: [
+    { name: '最新伦理片', re: /最新|新片/ },
     { name: '香港', re: /^港台|香港|港产/ }, { name: '台湾', re: /台湾|臺灣/ },
     { name: '东南亚', re: /东南亚|菲律宾|泰国|越南|新马/ },
     { name: '欧美', re: /^西方|^欧美/ }, { name: '日韩', re: /^日本|^韩国|^日韩/ },
@@ -76,6 +77,16 @@ const ETH_AREA = {
   '欧美': /美国|法国|英国|德国|意大利|西班牙|葡萄牙|荷兰|比利时|丹麦|瑞典|挪威|芬兰|瑞士|奥地利|加拿大|澳大利亚|新西兰|巴西|墨西哥|阿根廷|波兰|捷克|匈牙利|俄罗斯|西德|欧洲/,
   '日韩': /日本|韩国|日韩/,
 };
+
+const LATEST_ETH = '最新伦理片';
+const ETH_TYPE_RE = /伦理|三级|情色|成人|艳情|写真/;
+const MOVIE_TYPE_RE = /电影|片/;
+const NOT_MOVIE_RE = /剧|综艺|漫剧|短剧|纪录|记录|解说|体育|少儿|写真|里番|动画|动漫|成人|伦理|三级/;
+function isMovieType(tn) {
+  const s = String(tn || '').trim();
+  if (!s) return false;
+  return MOVIE_TYPE_RE.test(s) && !NOT_MOVIE_RE.test(s);
+}
 
 function bucketOf(name) {
   if (!name || SKIP.test(name)) return null;
@@ -304,6 +315,12 @@ function movieCard(it, site, onClick, hint) {
   card.append(el('div', 'name', it.name));
   const meta = el('div', 'meta');
   if (it.typeName) meta.append(el('span', null, it.typeName));
+  if (it.pubdate) {
+    meta.append(el('span', null, '发行 ' + String(it.pubdate).slice(0, 10)));
+  } else if (it.time) {
+    const tm = String(it.time).slice(0, 10);
+    if (tm.startsWith(String(new Date().getFullYear()))) meta.append(el('span', null, '上架 ' + tm.slice(5, 10)));
+  }
   meta.append(el('span', 'site', site.name));
   card.append(meta);
   if (it.actor && hint) card.append(el('div', 'cast-line', '主演：' + it.actor.slice(0, 26)));
@@ -395,6 +412,9 @@ function renderBucket(bucket, sub, fromNav) {
     return;
   }
 
+  if (bucket === '伦理片' && sub === LATEST_ETH) {
+    view.append(el('div', 'hint-line', '只收今年发行、且近 3 个月（92 天内）上架的伦理片，按日期从新到旧排。这些站绝大多数不填「发行日期」字段，所以只能拿「年份 + 上架时间」凑：老片重新上架不会混进来，但个别站填的上架日不等于上映日。'));
+  }
   if (bucket === '伦理片' && ETH_AREA[sub]) {
     view.append(el('div', 'hint-line', '按影片的「地区」字段筛选：汇总各站真人伦理片后只留地区属于「' + sub + '」的。源站没有这么细的分类，切换后要翻几页才凑齐，第一次会慢一点。'));
   }
@@ -413,6 +433,25 @@ function renderBucket(bucket, sub, fromNav) {
 function listTargets(bucket, sub) {
   const b = S.cats.get(bucket);
   const out = [];
+  // 「最新伦理片」：扫各站真人伦理分类的最新几页，再按发行/上架时间筛近 3 个月
+  if (bucket === '伦理片' && sub === LATEST_ETH) {
+    const perSite = new Map();
+    for (const [sn, m] of b.subs) {
+      if (!sn || /写真|热舞|里番|动漫|无码|無码/.test(sn)) continue;
+      for (const [siteKey, tids] of m) {
+        const site = siteByKey(siteKey);
+        if (!site || !site.enabled) continue;
+        if ((perSite.get(siteKey) || 0) >= 4) continue;
+        perSite.set(siteKey, (perSite.get(siteKey) || 0) + 1);
+        for (const tid of tids) out.push({ site, typeId: tid, latest: true });
+      }
+    }
+    // 再给每个启用站补一条「全站最新流」，过滤时按分类名认伦理，覆盖面更全
+    for (const site of enabledSites()) {
+      out.push({ site, typeId: '', latest: true, anyType: true });
+    }
+    return out;
+  }
   // 伦理片的地区子类：把各站的真人伦理分类全扫一遍，再按 vod_area 过滤
   if (bucket === '伦理片' && ETH_AREA[sub]) {
     for (const [sn, m] of b.subs) {
@@ -452,21 +491,60 @@ async function loadListMore() {
   const L = S.list;
   if (!L || L.loading || L.done) return;
   L.loading = true;
-  L.page += 1;
+  const isLatest = L.sub === LATEST_ETH;
+  const step = isLatest ? 2 : 1;
+  const pStart = L.page + 1;
+  L.page = pStart + step - 1;
   const targets = listTargets(L.bucket, L.sub);
+  if (!targets.length) {
+    L.loading = false;
+    L.done = true;
+    L.more.textContent = '';
+    L.more.append(el('div', 'empty', '这个分类没有可用的源'));
+    return;
+  }
   L.more.textContent = '';
-  L.more.append(spinner(), document.createTextNode(' 加载第 ' + L.page + ' 页…'));
+  L.more.append(spinner(), document.createTextNode(isLatest ? ' 正在对比各站最新上架的伦理片…' : (' 加载第 ' + pStart + ' 页…')));
 
-  const results = await Promise.all(targets.map(async (t) => ({
-    t, r: await api.page({ api: t.site.api, typeId: t.typeId, page: L.page }),
-  })));
+  const results = await Promise.all(targets.map(async (t) => {
+    if (t.latest) {
+      const pages = [];
+      for (let i = 0; i < step; i++) pages.push(pStart + i);
+      const rs = await Promise.all(pages.map((p) => api.page({ api: t.site.api, typeId: t.typeId, page: p })));
+      const okOne = rs.find((r) => r.ok && (r.items || []).length) || rs.find((r) => r.ok);
+      const items = [];
+      rs.forEach((r) => { if (r.ok && r.items) r.items.forEach((x) => items.push(x)); });
+      return { t, r: { ok: !!okOne, items, page: pages[pages.length - 1], pagecount: okOne ? (okOne.pagecount || 1) : 1 } };
+    }
+    return { t, r: await api.page({ api: t.site.api, typeId: t.typeId, page: pStart }) };
+  }));
 
+  const CUT = Date.now() - 92 * 86400000;   // 近 3 个月（92 天）
+  const cutStr = new Date(CUT).toISOString().slice(0, 10);
+  const pool = [];
   let added = 0;
   for (const { t, r } of results) {
     if (!r.ok) continue;
     for (const it of (r.items || [])) {
       if (adultBlocked(it)) continue;
       if (t.areaRe && !t.areaRe.test(String(it.area || ''))) continue;
+      if (t.latest) {
+        if (t.anyType && !ETH_TYPE_RE.test(String(it.typeName || ''))) continue;
+        const pd = String(it.pubdate || '').slice(0, 10);
+        const tm = String(it.time || '').slice(0, 10);
+        const curY = String(new Date().getFullYear());
+        if (/^\d{4}-\d{2}-\d{2}$/.test(pd)) {
+          // 有发行日期就直接按发行日期
+          if (Date.parse(pd + 'T00:00:00') < CUT) continue;
+          pool.push({ it, site: t.site, ord: pd });
+        } else {
+          // 伦理站大多不填发行日期，退一步：今年发行 + 近 92 天上架
+          if (String(it.year || '') !== curY) continue;
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(tm) || tm < cutStr) continue;
+          pool.push({ it, site: t.site, ord: tm });
+        }
+        continue;
+      }
       const key = t.site.key + ':' + it.id;
       if (L.seen.has(key)) continue;
       L.seen.add(key);
@@ -479,11 +557,37 @@ async function loadListMore() {
       added += 1;
     }
   }
+  // 最新伦理片：把这一轮各站的结果合并，按日期（发行日或上架日）从新到旧排
+  if (pool.length) {
+    pool.sort((a, b) => (b.ord > a.ord ? 1 : (b.ord < a.ord ? -1 : 0)));
+    for (const x of pool) {
+      const key = x.site.key + ':' + x.it.id;
+      if (L.seen.has(key)) continue;
+      L.seen.add(key);
+      const nm = (x.it.name || '').replace(/\s+/g, '');
+      if (L.seenName.has(nm)) continue;
+      L.seenName.add(nm);
+      L.grid.append(movieCard(x.it, x.site, () => openDetail(x.site, x.it)));
+      added += 1;
+    }
+  }
   // 是否还有下一页：所有成功站点中任一 page < pagecount
   const anyMore = results.some(({ r }) => r.ok && (r.page || 1) < (r.pagecount || 1));
   const fail = results.filter(({ r }) => !r.ok).length;
 
   L.more.textContent = '';
+  if (isLatest) {
+    L.rounds = (L.rounds || 0) + 1;
+    if (!anyMore || L.rounds >= 4) L.done = true;
+    if (!added && !L.grid.children.length) {
+      L.more.append(el('div', 'empty', '近三个月没有符合条件的伦理片'));
+    } else {
+      L.more.append(el('div', 'loading', (L.done ? '已显示全部 · ' : '滚动继续加载 · ') + '共 ' + L.grid.children.length + ' 部'));
+    }
+    L.loading = false;
+    setStatus('分类：伦理片 / 最新伦理片 · 已显示 ' + L.grid.children.length + ' 部');
+    return;
+  }
   // 地区筛选会把大部分条目筛掉，一页常常没几条；自动再翻一轮补上
   if (added < 6 && anyMore && L.grid.children.length < 16 && (L.auto || 0) < 2 && L.sub && ETH_AREA[L.sub]) {
     L.auto = (L.auto || 0) + 1;
