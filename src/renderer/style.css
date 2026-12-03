@@ -233,7 +233,7 @@ button, input, select { font: inherit; }
 
 /* 网格 */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(146px, 1fr)); gap: 16px; }
-.movie { cursor: pointer; }
+.movie { cursor: pointer; position: relative; }
 .thumb {
   position: relative; width: 100%; aspect-ratio: 3 / 4.3;
   background: var(--thumb); border-radius: 10px; overflow: hidden;
@@ -250,6 +250,18 @@ button, input, select { font: inherit; }
 .movie .name { margin-top: 7px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .movie .meta { font-size: 11px; color: var(--muted); display: flex; gap: 6px; }
 .movie .meta .site { color: var(--accent2); }
+
+/* 收藏 */
+.fav-del {
+  position: absolute; right: 6px; top: 6px; width: 22px; height: 22px;
+  border-radius: 50%; background: rgba(0,0,0,.6); color: #fff;
+  font-size: 14px; line-height: 20px; text-align: center; cursor: pointer;
+  opacity: 0; transition: opacity .15s;
+}
+.movie:hover .fav-del { opacity: 1; }
+.fav-del:hover { background: rgba(220,60,60,.85); }
+.fav-btn { margin: 0 0 14px; }
+.fav-btn.on { color: #ffcf4d; border-color: #ffcf4d; }
 
 .section-title { font-size: 15px; font-weight: 700; margin: 20px 0 12px; }
 .section-title .hint { font-weight: 400; font-size: 12px; color: var(--muted); margin-left: 8px; }

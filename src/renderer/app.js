@@ -245,6 +245,14 @@ function renderHome(fromNav) {
   clear(view);
   setStatus('分类就绪：' + ((S.cfg && S.cfg.sites) ? S.cfg.sites.filter((s) => s.enabled !== false).length : 0) + ' 个站点');
 
+  const favHead = el('div', 'section-title', '我的收藏');
+  favHead.append(el('span', 'hint', '在详情页点「☆ 收藏」就会出现在这里'));
+  view.append(favHead);
+  const favGrid = el('div', 'grid');
+  favGrid.id = 'fav-grid';
+  view.append(favGrid);
+  renderFavGrid(favGrid);
+
   const head = el('div', 'section-title', '分类浏览');
   head.append(el('span', 'hint', '按类型进入，聚合全部启用站点'));
   view.append(head);
@@ -275,6 +283,37 @@ function renderHome(fromNav) {
   grid.append(el('div', 'loading', '加载中…'));
 
   loadLatest(grid);
+}
+
+function renderFavGrid(grid) {
+  clear(grid);
+  const list = favAll();
+  if (!list.length) {
+    grid.append(el('div', 'empty', '还没有收藏。打开任意影片的详情页，点「☆ 收藏」即可加入。'));
+    return;
+  }
+  list.forEach((f) => {
+    const card = movieCard(
+      { id: f.vodId, name: f.name, pic: f.pic, year: f.year, area: f.area, typeName: f.typeName, remarks: f.remarks },
+      { key: f.siteKey, name: f.siteName || f.siteKey },
+      () => {
+        const s = siteByKey(f.siteKey);
+        if (!s) { toast('收藏的这个站点已不存在，打不开'); return; }
+        if (s.enabled === false) { toast('「' + s.name + '」当前是停用状态，先去设置里打开'); return; }
+        openDetail(s, { id: f.vodId, name: f.name, pic: f.pic });
+      }
+    );
+    const del = el('div', 'fav-del', '×');
+    del.title = '取消收藏';
+    del.onclick = (ev) => {
+      ev.stopPropagation();
+      favRemove(f.id);
+      renderFavGrid(grid);
+      toast('已取消收藏「' + f.name + '」');
+    };
+    card.append(del);
+    grid.append(card);
+  });
 }
 
 async function loadLatest(grid) {
@@ -862,6 +901,49 @@ function posDel(k) {
   delete m[k];
   try { localStorage.setItem(POS_KEY, JSON.stringify(m)); } catch (e) {}
 }
+/* ---------------- 收藏 ---------------- */
+const FAV_KEY = 'tvbox2.fav.v1';
+function favAll() {
+  try {
+    const m = JSON.parse(localStorage.getItem(FAV_KEY) || '[]');
+    return Array.isArray(m) ? m : [];
+  } catch (e) { return []; }
+}
+function favWrite(list) { try { localStorage.setItem(FAV_KEY, JSON.stringify(list)); } catch (e) {} }
+function favId(siteKey, vodId) { return String(siteKey) + '|' + String(vodId || ''); }
+function favHas(siteKey, vodId) {
+  const id = favId(siteKey, vodId);
+  return favAll().some((x) => x.id === id);
+}
+function favToggle(site, it) {
+  const list = favAll();
+  const id = favId(site.key, it.id);
+  const idx = list.findIndex((x) => x.id === id);
+  if (idx >= 0) {
+    list.splice(idx, 1);
+    favWrite(list);
+    return false;
+  }
+  list.unshift({
+    id,
+    siteKey: site.key,
+    siteName: site.name,
+    vodId: String(it.id || ''),
+    name: it.name || '',
+    pic: it.pic || '',
+    year: it.year || '',
+    area: it.area || '',
+    typeName: it.typeName || '',
+    remarks: it.remarks || '',
+    ts: Date.now(),
+  });
+  favWrite(list);
+  return true;
+}
+function favRemove(id) {
+  favWrite(favAll().filter((x) => x.id !== id));
+}
+
 function fmtTime(t) {
   t = Math.max(0, Math.floor(t || 0));
   const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
@@ -928,6 +1010,25 @@ async function openDetail(site, it, opt) {
     .forEach((x) => meta.append(el('span', null, x)));
   meta.append(el('span', 'site', site.name));
   right.append(meta);
+
+  // 收藏按钮
+  const favInfo = () => ({
+    id: d.id || it.id, name: d.name || it.name, pic: d.pic || it.pic,
+    year: d.year, area: d.area, typeName: d.typeName, remarks: d.remarks,
+  });
+  const favBtn = el('button', 'btn ghost fav-btn');
+  const syncFav = () => {
+    const on = favHas(site.key, d.id || it.id);
+    favBtn.textContent = on ? '★ 已收藏' : '☆ 收藏';
+    favBtn.classList.toggle('on', on);
+  };
+  favBtn.onclick = () => {
+    const on = favToggle(site, favInfo());
+    syncFav();
+    toast(on ? '已加入收藏，首页可查看' : '已取消收藏');
+  };
+  syncFav();
+  right.append(favBtn);
 
   // 主演：点名字直接按演员搜
   if (d.actor) {
