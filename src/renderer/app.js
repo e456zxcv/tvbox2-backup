@@ -853,37 +853,72 @@ async function loadActorHits(kw, box) {
   box.append(el('div', 'hint-line', '演员索引里按主演命中的条目；站点自身接口只按片名搜索，所以标题命中会出现在下面。'));
 }
 
+/* 关键词相关性：站点可能无视 wd 直接把最新列表吐回来，这里自己校验一遍 */
+function normKw(s) {
+  return String(s || '').replace(/[\s·.\-_,，、\/\\：:！!？?～~（）()\[\]【】《》「」“”"']+/g, '').toLowerCase();
+}
+function relevanceHit(kw, it) {
+  const k = normKw(kw);
+  if (!k) return true;
+  const n = normKw(it.name);
+  if (n && (n.includes(k) || (k.length >= 4 && k.includes(n) && n.length >= 2))) return true;
+  const a = normKw(it.actor);
+  if (a && a.includes(k)) return true;
+  return false;
+}
+
 async function loadSearchMore() {
   const Q = S.search;
   if (!Q || Q.loading || Q.done) return;
   Q.loading = true;
   Q.page += 1;
-  const sites = enabledSites().filter((s) => s.searchable !== false && s.searchable !== 0);
+  Q.dead = Q.dead || new Set();
+  const allSites = enabledSites().filter((s) => s.searchable !== false && s.searchable !== 0);
+  const sites = allSites.filter((s) => !Q.dead.has(s.key));
   Q.more.textContent = '';
+  if (!sites.length) {
+    Q.done = true;
+    Q.more.append(el('div', 'empty', Q.grid.children.length ? '没有更多结果了' : '没有搜到结果'));
+    if (Q.dead.size) Q.more.append(el('div', 'hint-line', '这些站点不支持关键词搜索，已跳过：' + [...Q.dead].map((k) => (siteByKey(k) || {}).name || k).join('、')));
+    Q.loading = false;
+    return;
+  }
   Q.more.append(spinner(), document.createTextNode(' 搜索第 ' + Q.page + ' 页…'));
 
   const res = await Promise.all(sites.map(async (s) => ({ s, r: await api.page({ api: s.api, wd: Q.kw, page: Q.page }) })));
   let added = 0;
   for (const { s, r } of res) {
-    if (!r.ok) continue;
-    for (const it of (r.items || [])) {
+    if (!r.ok) {
+      // 站点明确回了「暂不支持搜索」这类文字，直接踢出本次搜索
+      if (/不支持|无法搜索|not support/i.test(String(r.error || ''))) Q.dead.add(s.key);
+      continue;
+    }
+    const items = r.items || [];
+    if (Q.page === 1 && items.length) {
+      const okCount = items.filter((it) => relevanceHit(Q.kw, it)).length;
+      if (!okCount) { Q.dead.add(s.key); continue; }   // 整页都不相干，判定该站无视关键词
+    }
+    for (const it of items) {
       if (adultBlocked(it)) continue;
+      if (!relevanceHit(Q.kw, it)) continue;
       const key = it.name + '|' + (it.id || '');
       if (Q.seen.has(key)) continue;
       Q.seen.add(key);
-      const nk = Q.kw.replace(/[\s·.\-_,，、/]+/g, '');
-      const actHit = it.actor && it.actor.replace(/[\s·.\-_,，、/]+/g, '').includes(nk);
+      const nk = normKw(Q.kw);
+      const actHit = it.actor && normKw(it.actor).includes(nk);
       Q.grid.append(movieCard(it, s, () => openDetail(s, it), actHit ? '主演命中' : null));
       added += 1;
     }
   }
-  const anyMore = res.some(({ r }) => r.ok && (r.page || 1) < (r.pagecount || 1));
+  const anyMore = res.some(({ s, r }) => r.ok && !Q.dead.has(s.key) && (r.page || 1) < (r.pagecount || 1));
   Q.more.textContent = '';
   if (!added && !anyMore) {
     Q.done = true;
     Q.more.append(el('div', 'empty', Q.grid.children.length ? '没有更多结果了' : '没有搜到结果'));
+    if (Q.dead.size) Q.more.append(el('div', 'hint-line', '这些站点返回的结果与关键词无关（无视搜索参数），已跳过：' + [...Q.dead].map((k) => (siteByKey(k) || {}).name || k).join('、')));
   } else {
     Q.more.append(el('div', 'loading', '滚动继续加载 · 已显示 ' + Q.grid.children.length + ' 条'));
+    if (Q.dead.size) Q.more.append(el('div', 'hint-line', '已跳过不支持搜索的站点：' + [...Q.dead].map((k) => (siteByKey(k) || {}).name || k).join('、')));
   }
   Q.loading = false;
   if (anyMore) Q.done = false;

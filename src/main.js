@@ -19,7 +19,7 @@ const DEFAULT_SITES = [
 ];
 
 const DEFAULT_CFG = {
-  version: 1,
+  version: 2,
   sites: DEFAULT_SITES,
   ui: { hideExplain: true, pageSizeHint: 20, adultMode: false },
 };
@@ -36,6 +36,19 @@ function loadCfg() {
       if (!have[d.key]) cfg.sites.push(JSON.parse(JSON.stringify(d)));
     });
     cfg.ui = Object.assign({}, DEFAULT_CFG.ui, cfg.ui || {});
+    // v1 -> v2：实测这些站的接口无视 wd 参数（直接吐最新列表）或明说不支持搜索，
+    // 统一改成不可搜，避免搜索结果里混进无关条目
+    if (!cfg.version || cfg.version < 2) {
+      cfg.sites.forEach(function (s) { if (s && NO_SEARCH[s.key]) s.searchable = false; });
+      cfg.version = 2;
+      try {
+        // 只改 searchable 与 version，写回前重新读一遍文件，避免把别的字段写旧
+        var fresh = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
+        (fresh.sites || []).forEach(function (s) { if (s && NO_SEARCH[s.key]) s.searchable = false; });
+        fresh.version = 2;
+        fs.writeFileSync(CFG_PATH, JSON.stringify(fresh, null, 2), 'utf8');
+      } catch (e) { /* 写不进去也不影响本次使用 */ }
+    }
     return Object.assign({}, DEFAULT_CFG, cfg);
   } catch (e) {
     return JSON.parse(JSON.stringify(DEFAULT_CFG));
@@ -420,8 +433,10 @@ function aidxSearch(kw, limit = 240) {
   const q = actorKey(kw);
   if (!q || AIDX.films.length === 0) return { ok: true, actorsMatched: [], films: [], indexed: AIDX.films.length };
   const matched = [];
+  const fuzzy = q.length >= 3;   // 两个字的词多半是片名（柯南、西游），不做演员模糊匹配，免得「柯南」撞上「柯南·奥布莱恩」
   for (const [k, arr] of Object.entries(AIDX.actors)) {
-    if (k.includes(q)) matched.push([k, arr, k === q ? 0 : (k.startsWith(q) ? 1 : 2)]);
+    if (k === q) matched.push([k, arr, 0]);
+    else if (fuzzy && k.includes(q)) matched.push([k, arr, k.startsWith(q) ? 1 : 2]);
   }
   matched.sort((a, b) => a[2] - b[2]);
   if (!matched.length) return { ok: true, actorsMatched: [], films: [], indexed: AIDX.films.length };
