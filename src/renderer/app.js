@@ -262,6 +262,7 @@ function renderHome(fromNav) {
     cards.append(el('div', 'loading', '分类加载中…'));
   } else {
     for (const name of ORDER) {
+      if (bucketHidden(name)) continue;
       const b = S.cats.get(name);
       if (!b) continue;
       const card = el('div', 'cat-card');
@@ -293,6 +294,7 @@ function renderFavGrid(grid) {
     return;
   }
   list.forEach((f) => {
+    if (adultBlocked({ name: f.name, typeName: f.typeName })) return;
     const card = movieCard(
       { id: f.vodId, name: f.name, pic: f.pic, year: f.year, area: f.area, typeName: f.typeName, remarks: f.remarks },
       { key: f.siteKey, name: f.siteName || f.siteKey },
@@ -330,12 +332,18 @@ async function loadLatest(grid) {
 }
 
 /* ---------------- 成人向内容过滤 ---------------- */
-const ADULT_RE = /伦理|写真|成人|无码|無码|有码|三级|情色|色情|裸|私拍|自慰|乱伦|激情|露点|约啪|porn|sex/i;
+// 分两层：类型名（分类名）只要命中就是成人分类；片名命中露骨词也算。
+const ADULT_TYPE_RE = /伦理|写真|热舞|里番|成人|无码|無码|有码|三级|情色|色情|自拍|偷拍|福利|艳情|擦边|18禁|无修|無修/i;
+const ADULT_NAME_RE = /寝取|NTR|调教|痴女|巨乳|人妻|援交|自慰|乱伦|淫|猥亵|下流|肉便|母娘|近親|强奸|轮奸|露出|约啪|裸|私拍|porn|sex|hentai|18禁|r18/i;
 function adultModeOn() { return !!(S.cfg && S.cfg.ui && S.cfg.ui.adultMode === true); }
+function adultType(tn) { return ADULT_TYPE_RE.test(String(tn || '')); }
 function adultBlocked(it) {
   if (!adultModeOn()) return false;
-  return ADULT_RE.test((it.name || '') + ' ' + (it.typeName || ''));
+  if (adultType(it.typeName)) return true;
+  return ADULT_NAME_RE.test(String(it.name || ''));
 }
+// 成人模式开启时，整个「伦理片」大类连同入口一并隐藏
+function bucketHidden(name) { return adultModeOn() && name === '伦理片'; }
 
 function movieCard(it, site, onClick, hint) {
   const card = el('div', 'movie');
@@ -387,6 +395,7 @@ function subListFor(bucket) {
 }
 
 function renderBucket(bucket, sub, fromNav) {
+  if (bucketHidden(bucket)) { renderHome(true); return; }
   if (!fromNav) navPush();
   S.view = 'bucket';
   S.curBucket = bucket;
@@ -406,6 +415,7 @@ function renderBucket(bucket, sub, fromNav) {
   // 大类卡片行（可返回切换）
   const cards = el('div', 'cards');
   for (const name of ORDER) {
+    if (bucketHidden(name)) continue;
     const bb = S.cats.get(name);
     if (!bb) continue;
     const card = el('div', 'cat-card' + (name === bucket ? ' active' : ''));
@@ -984,6 +994,13 @@ async function openDetail(site, it, opt) {
     return;
   }
   const d = r.item;
+  if (adultBlocked(d)) {
+    view.append(el('div', 'empty', '这个条目属于成人内容，已被「成人模式」屏蔽。需要查看请在设置里关闭该开关。'));
+    const bk = el('button', 'btn', '← 返回上一页');
+    bk.onclick = () => navBack();
+    view.append(bk);
+    return;
+  }
   const wrap = el('div', 'detail');
 
   const left = el('div');
@@ -1542,18 +1559,18 @@ function renderSettings(fromNav) {
   const adultCb = el('input');
   adultCb.type = 'checkbox';
   adultCb.checked = adultModeOn();
-  const adultTxt = el('span', 'adult-txt', adultModeOn() ? '开（已在屏蔽）' : '关（正常显示）');
+  const adultTxt = el('span', 'adult-txt', adultModeOn() ? '开（正在屏蔽成人内容）' : '关（正常显示）');
   adultCb.onchange = async () => {
     S.cfg.ui = S.cfg.ui || {};
     S.cfg.ui.adultMode = adultCb.checked;
     await api.saveCfg(S.cfg);
-    adultTxt.textContent = adultCb.checked ? '开（已在屏蔽）' : '关（正常显示）';
-    toast(adultCb.checked ? '成人模式已开启：列表与搜索将屏蔽成人向条目' : '成人模式已关闭：成人向条目正常展示');
+    adultTxt.textContent = adultCb.checked ? '开（正在屏蔽成人内容）' : '关（正常显示）';
+    toast(adultCb.checked ? '成人模式已开启：伦理片入口隐藏，列表与搜索过滤成人条目' : '成人模式已关闭：成人向条目正常展示');
   };
   adultLab.append(adultCb, document.createTextNode('成人模式'));
   adultBox.append(adultLab, adultTxt);
   view.append(adultBox);
-  view.append(el('div', 'loading', '开启时，分类列表、最近更新、搜索结果里片名或分类含「伦理 / 写真 / 成人 / 无码 / 三级 / 情色」等字样的条目会被过滤掉；关闭则全部展示。切换后立即保存。'));
+  view.append(el('div', 'loading', '开启后：①「伦理片」整个大类从分类入口消失；②分类列表、最近更新、搜索结果里，分类名为伦理 / 写真 / 热舞 / 里番 / 成人 / 无码 / 三级 / 偷拍自拍等，或片名含寝取 / NTR / 调教 / 人妻 / 巨乳 / 乱伦等露骨词的条目一律过滤；③直接打开这类片子的详情页会被拦下。关闭则全部恢复。切换后立即保存。'));
 
   view.append(el('div', 'section-title', '演员索引'));
   view.append(el('div', 'loading', '采集站的搜索接口只认片名，不认演员名。这里把各站影片的主演信息抓到本地建索引，之后搜演员（如「周星驰」「汤姆·克鲁斯」）就能直接出作品。索引存在 data/actor-index.json。'));
