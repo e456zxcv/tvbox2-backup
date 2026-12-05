@@ -781,6 +781,30 @@ async function loadKwMore() {
 
 /* ---------------- 搜索 ---------------- */
 async function doSearch(kw, fromNav) {
+  kw = String(kw == null ? '' : kw).trim();
+  if (!kw) return;
+  // 隐藏口令：8888 开启成人模式，6666 关闭。命中后不发起搜索
+  if (kw === '8888' || kw === '6666') {
+    const on = kw === '8888';
+    S.cfg.ui = S.cfg.ui || {};
+    S.cfg.ui.adultMode = on;
+    await api.saveCfg(S.cfg);
+    if (S.view !== 'code') navPush();
+    S.view = 'code';
+    const v = $('#view');
+    clear(v);
+    const box = el('div', 'code-result');
+    box.append(el('div', 'code-title', on ? '成人模式：已开启' : '成人模式：已关闭'));
+    box.append(el('div', 'code-sub', on ? '伦理片入口已隐藏，列表、搜索、详情页都会过滤成人向内容。' : '伦理片入口已显示，成人向条目不再过滤。'));
+    const btn = el('button', 'btn primary', '回首页');
+    btn.onclick = () => renderHome(true);
+    box.append(btn);
+    v.append(box);
+    $('#q').value = '';
+    setStatus(on ? '成人模式已开启' : '成人模式已关闭');
+    toast(on ? '成人模式已开启' : '成人模式已关闭');
+    return;
+  }
   if (!fromNav) navPush();
   const sites = enabledSites().filter((s) => s.searchable !== false && s.searchable !== 0);
   S.view = 'search';
@@ -1587,25 +1611,6 @@ function renderSettings(fromNav) {
   themeBox.append(themeLab, themeSel, swatch);
   view.append(themeBox);
   view.append(el('div', 'loading', '切换后立即生效并写入配置，下次启动还是这个配色。'));
-
-  view.append(el('div', 'section-title', '内容过滤'));
-  const adultBox = el('div', 'adult-box');
-  const adultLab = el('label', 'switch');
-  const adultCb = el('input');
-  adultCb.type = 'checkbox';
-  adultCb.checked = adultModeOn();
-  const adultTxt = el('span', 'adult-txt', adultModeOn() ? '开（正在屏蔽成人内容）' : '关（正常显示）');
-  adultCb.onchange = async () => {
-    S.cfg.ui = S.cfg.ui || {};
-    S.cfg.ui.adultMode = adultCb.checked;
-    await api.saveCfg(S.cfg);
-    adultTxt.textContent = adultCb.checked ? '开（正在屏蔽成人内容）' : '关（正常显示）';
-    toast(adultCb.checked ? '成人模式已开启：伦理片入口隐藏，列表与搜索过滤成人条目' : '成人模式已关闭：成人向条目正常展示');
-  };
-  adultLab.append(adultCb, document.createTextNode('成人模式'));
-  adultBox.append(adultLab, adultTxt);
-  view.append(adultBox);
-  view.append(el('div', 'loading', '开启后：①「伦理片」整个大类从分类入口消失；②分类列表、最近更新、搜索结果里，分类名为伦理 / 写真 / 热舞 / 里番 / 成人 / 无码 / 三级 / 偷拍自拍等，或片名含寝取 / NTR / 调教 / 人妻 / 巨乳 / 乱伦等露骨词的条目一律过滤；③直接打开这类片子的详情页会被拦下。关闭则全部恢复。切换后立即保存。'));
 
   view.append(el('div', 'section-title', '演员索引'));
   view.append(el('div', 'loading', '采集站的搜索接口只认片名，不认演员名。这里把各站影片的主演信息抓到本地建索引，之后搜演员（如「周星驰」「汤姆·克鲁斯」）就能直接出作品。索引存在 data/actor-index.json。'));
