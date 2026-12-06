@@ -13,4 +13,8 @@ contextBridge.exposeInMainWorld('api', {
   actorBuild: (opts) => ipcRenderer.invoke('actor:build', opts || {}),
   actorStop: () => ipcRenderer.invoke('actor:stop'),
   onActorProgress: (cb) => ipcRenderer.on('actor:progress', (_e, p) => cb(p)),
+  ghStatus: () => ipcRenderer.invoke('gh:status'),
+  ghCheck: () => ipcRenderer.invoke('gh:check'),
+  ghApply: () => ipcRenderer.invoke('gh:apply'),
+  relaunch: () => ipcRenderer.invoke('app:relaunch'),
 });

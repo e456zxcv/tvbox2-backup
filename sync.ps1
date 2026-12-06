@@ -17,4 +17,13 @@ if (-not $changes) {
     & $git commit -q -m ("backup: " + (Get-Date -Format 'yyyy-MM-dd HH:mm'))
 }
 & $git push origin main
-Write-Host ("已同步到 https://github.com/e456zxcv/tvbox2-backup")
+$sha = (& $git rev-parse HEAD).Trim()
+# 3. 把当前提交号写进运行目录，程序据此判断有没有更新
+$buildFile = 'G:\0\TVBox 2\data\build.json'
+try {
+    $dir = Split-Path -Parent $buildFile
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $obj = @{ sha = $sha; time = (Get-Date -Format 'yyyy-MM-dd HH:mm') }
+    $obj | ConvertTo-Json | Set-Content -LiteralPath $buildFile -Encoding UTF8
+} catch { Write-Host ("写入 build.json 失败：" + $_.Exception.Message) }
+Write-Host ("已同步到 https://github.com/e456zxcv/tvbox2-backup  当前版本 " + $sha.Substring(0,7))
