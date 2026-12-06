@@ -623,7 +623,7 @@ ipcMain.handle('gh:check', async () => {
     const info = await run(git, ['log', '-1', '--format=%s%x09%ci', remoteSha], UPD_DIR);
     const [msg, date] = (info.out || '').split('\t');
     const local = readBuild();
-    const hasUpdate = !!remoteSha && remoteSha !== (local.sha || '');
+    const hasUpdate = !!remoteSha && remoteSha.slice(0, 7) !== String(local.sha || '').slice(0, 7);
     return { ok: true, remoteSha, date: date || '', message: msg || '', localSha: local.sha || '', localTime: local.time || '', hasUpdate };
   } catch (e) {
     return { ok: false, error: e.message };
