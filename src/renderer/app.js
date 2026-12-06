@@ -1797,7 +1797,7 @@ function renderSettings(fromNav) {
   view.append(btns);
 
   view.append(el('div', 'section-title', '在线更新（GitHub 同步）'));
-  view.append(el('div', 'loading', '程序代码、分类逻辑、播放源列表都在 GitHub 仓库里。这里直接用 HTTP 下载源码包覆盖，不装 Git、不装任何别的软件。data 目录（配置、收藏、播放进度、演员索引）不动。私有库需要填一次访问令牌（GitHub 网页上点几下就能生成，不是装软件）。'));
+  view.append(el('div', 'loading', '程序代码、分类逻辑、播放源列表都在 GitHub 仓库里。这里直接用 HTTP 下载源码包覆盖，不装 Git、不装任何别的软件。data 目录（配置、收藏、播放进度、演员索引）不动。仓库是公开的，不需要填令牌，直接点“检查更新”。'));
   const ghBox = el('div', 'gh-box');
   const ghRepo = el('input'); ghRepo.type = 'text'; ghRepo.placeholder = 'https://github.com/用户名/仓库名';
   const ghToken = el('input'); ghToken.type = 'password'; ghToken.placeholder = '访问令牌（公开仓库可留空）';
