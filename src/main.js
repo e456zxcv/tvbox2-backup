@@ -19,7 +19,7 @@ const DEFAULT_SITES = [
 ];
 
 const DEFAULT_CFG = {
-  version: 2,
+  version: 3,
   sites: DEFAULT_SITES,
   ui: { hideExplain: true, pageSizeHint: 20, adultMode: false },
 };
@@ -48,6 +48,14 @@ function loadCfg() {
         fresh.version = 2;
         fs.writeFileSync(CFG_PATH, JSON.stringify(fresh, null, 2), 'utf8');
       } catch (e) { /* 写不进去也不影响本次使用 */ }
+    }
+    if (!cfg.version || cfg.version < 3) {
+      cfg.version = 3;
+      try {
+        var fresh2 = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
+        fresh2.version = 3;
+        fs.writeFileSync(CFG_PATH, JSON.stringify(fresh2, null, 2), 'utf8');
+      } catch (e) { /* ignore */ }
     }
     return Object.assign({}, DEFAULT_CFG, cfg);
   } catch (e) {

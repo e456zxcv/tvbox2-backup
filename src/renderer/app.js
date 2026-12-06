@@ -648,13 +648,13 @@ async function loadListMore() {
   if (!added && !L.grid.children.length && adultModeOn()) {
     L.done = true;
     L.loading = false;
-    L.more.append(el('div', 'empty', '成人模式已开启，该分类的条目已被过滤（可在设置里关闭）'));
+    L.more.append(el('div', 'empty', '成人模式已开启，该分类的条目已被过滤（搜索框输入 6666 可关闭）'));
     setStatus('分类：' + L.bucket + ' / ' + L.sub + ' · 成人模式已屏蔽该类内容');
     return;
   }
   if (!added && !anyMore) {
     L.done = true;
-    L.more.append(el('div', 'empty', L.grid.children.length ? '已加载全部' : ((!fail && adultModeOn()) ? '成人模式已开启，该分类的条目已被过滤（可在设置里关闭）' : '这个分类没有内容' + (fail ? ('（' + fail + ' 个源失败）') : ''))));
+    L.more.append(el('div', 'empty', L.grid.children.length ? '已加载全部' : ((!fail && adultModeOn()) ? '成人模式已开启，该分类的条目已被过滤（搜索框输入 6666 可关闭）' : '这个分类没有内容' + (fail ? ('（' + fail + ' 个源失败）') : ''))));
   } else {
     L.more.append(el('div', 'loading', '滚动继续加载 · 已显示 ' + L.grid.children.length + ' 条'));
   }
@@ -782,6 +782,8 @@ async function loadKwMore() {
 /* ---------------- 搜索 ---------------- */
 async function doSearch(kw, fromNav) {
   kw = String(kw == null ? '' : kw).trim();
+  // 用户常带书名号/引号搜片名，站点不认这些符号，先剥掉再发
+  kw = kw.replace(/^[《〈「『【\[（("'“]+/, '').replace(/[》〉」』】\]）)"'”]+$/, '').trim();
   if (!kw) return;
   // 隐藏口令：8888 开启成人模式，6666 关闭。命中后不发起搜索
   if (kw === '8888' || kw === '6666') {
@@ -938,8 +940,15 @@ async function loadSearchMore() {
   Q.more.textContent = '';
   if (!added && !anyMore) {
     Q.done = true;
-    Q.more.append(el('div', 'empty', Q.grid.children.length ? '没有更多结果了' : '没有搜到结果'));
+    Q.more.append(el('div', 'empty', Q.grid.children.length ? '没有更多结果了' : '站点搜索没有结果'));
     if (Q.dead.size) Q.more.append(el('div', 'hint-line', '这些站点返回的结果与关键词无关（无视搜索参数），已跳过：' + [...Q.dead].map((k) => (siteByKey(k) || {}).name || k).join('、')));
+    if (!Q.grid.children.length) {
+      // 站点只认精确关键词，冷门片/译名不同的片常常搜不到，给一个翻目录的兜底
+      const dsBtn = el('button', 'btn ghost deep-btn', '快速扫描各站目录（约 2~3 分钟）');
+      dsBtn.onclick = () => { dsBtn.remove(); deepScan(Q.kw, Q, { from: 1, to: 60 }); };
+      Q.more.append(dsBtn);
+      Q.more.append(el('div', 'hint-line', '站点搜索接口只做片名包含匹配，而且有 7 个站根本不支持搜索。快速扫描按更新时间翻每站最新 1200 条，找不到再点「深挖」往下翻老片。'));
+    }
   } else {
     Q.more.append(el('div', 'loading', '滚动继续加载 · 已显示 ' + Q.grid.children.length + ' 条'));
     if (Q.dead.size) Q.more.append(el('div', 'hint-line', '已跳过不支持搜索的站点：' + [...Q.dead].map((k) => (siteByKey(k) || {}).name || k).join('、')));
@@ -947,6 +956,70 @@ async function loadSearchMore() {
   Q.loading = false;
   if (anyMore) Q.done = false;
   setStatus('搜索「' + Q.kw + '」 · 已显示 ' + Q.grid.children.length + ' 条');
+}
+
+/* ---------------- 深度扫描：站点搜索兜底 ---------------- */
+async function deepScan(kw, Q, opts) {
+  const o = opts || { from: 1, to: 60 };
+  const nk = normKw(kw);
+  const box = el('div', 'deep-box');
+  const prog = el('div', 'loading', '准备中…');
+  const stopBtn = el('button', 'btn ghost', '停止');
+  box.append(prog, stopBtn);
+  Q.more.append(box);
+
+  // 各站不限分类、按更新顺序整体翻页（有些站分类 id 对不上，带 t 反而拿到空列表）
+  const jobs = [];
+  for (const site of enabledSites()) {
+    for (let p = o.from; p <= o.to; p++) jobs.push({ site, typeId: null, page: p });
+  }
+  const total = jobs.length;
+  let done = 0, found = 0, stopped = false;
+  const drySites = new Set();   // 某站整页返回空，说明已翻到目录末尾
+  stopBtn.onclick = () => { stopped = true; stopBtn.disabled = true; stopBtn.textContent = '已停止'; };
+  Q.seenName = Q.seenName || new Set();
+
+  const worker = async () => {
+    while (jobs.length && !stopped) {
+      const j = jobs.shift();
+      if (drySites.has(j.site.key)) { done += 1; continue; }
+      let r = null;
+      try { r = await api.page({ api: j.site.api, typeId: j.typeId, page: j.page }); } catch (e) { r = null; }
+      done += 1;
+      if (r && r.ok) {
+        const items = r.items || [];
+        if (!items.length) drySites.add(j.site.key);
+        for (const it of items) {
+          if (adultBlocked(it)) continue;
+          const n = normKw(it.name);
+          if (!n || !n.includes(nk)) continue;
+          if (Q.seenName.has(n)) continue;
+          Q.seenName.add(n);
+          Q.grid.append(movieCard(it, j.site, () => openDetail(j.site, it), '目录命中'));
+          found += 1;
+        }
+      }
+      if (done % 8 === 0 || !jobs.length) {
+        prog.textContent = '已翻 ' + done + ' / ' + total + ' 页，找到 ' + found + ' 条…';
+        setStatus('深度扫描「' + kw + '」 · ' + done + '/' + total + ' 页 · 命中 ' + found + ' 条');
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker(), worker()]);
+  prog.textContent = (stopped ? '已停止' : '扫描完成') + '：翻了 ' + done + ' 页，找到 ' + found + ' 条';
+  stopBtn.remove();
+  if (!found) {
+    const tip = el('div', 'hint-line', '这次翻的是每站第 ' + o.from + '~' + o.to + ' 页（按更新时间，越新的片越靠前）。老片、冷门片要靠后，可以继续往下翻。');
+    prog.append(tip);
+    if (o.to < 400) {
+      const more = el('button', 'btn ghost deep-btn', '继续深挖（第 ' + (o.to + 1) + '~' + (o.to + 200) + ' 页，约 8~10 分钟）');
+      more.onclick = () => { more.remove(); deepScan(kw, Q, { from: o.to + 1, to: o.to + 200 }); };
+      box.append(more);
+    } else {
+      prog.append(el('div', 'hint-line', '已经翻到第 ' + o.to + ' 页，再往后基本是几年前的库存，命中概率很低。'));
+    }
+  }
+  setStatus('搜索「' + kw + '」 · 已显示 ' + Q.grid.children.length + ' 条');
 }
 
 /* ---------------- 详情 + 播放 ---------------- */
@@ -1054,7 +1127,7 @@ async function openDetail(site, it, opt) {
   }
   const d = r.item;
   if (adultBlocked(d)) {
-    view.append(el('div', 'empty', '这个条目属于成人内容，已被「成人模式」屏蔽。需要查看请在设置里关闭该开关。'));
+    view.append(el('div', 'empty', '这个条目属于成人内容，已被「成人模式」屏蔽。要查看请在搜索框输入 6666 关闭成人模式。'));
     const bk = el('button', 'btn', '← 返回上一页');
     bk.onclick = () => navBack();
     view.append(bk);
