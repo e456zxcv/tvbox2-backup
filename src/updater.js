@@ -142,10 +142,36 @@ function rawBase(cfg) {
   return 'https://raw.githubusercontent.com/' + cfg.owner + '/' + cfg.repo + '/' + (cfg.branch || 'main') + '/pkg/';
 }
 
+// 国内直连 raw 实测只有 1~40 KB/s，加速镜像约 150~200 KB/s，所以镜像优先、直连兜底。
+// 只有不带 token（公开库）时才走镜像，避免令牌泄漏给第三方。
+function pkgMirrors(cfg, rel) {
+  const direct = rawBase(cfg) + rel;
+  const list = [];
+  if (!cfg.token) {
+    list.push('https://ghfast.top/' + direct);
+    list.push('https://gh-proxy.com/' + direct);
+  }
+  list.push(direct);
+  return list.map((u) => u + (u.includes('?') ? '&' : '?') + 't=' + Date.now());
+}
+
+async function fetchPkgFile(cfg, rel, timeout) {
+  let last = null;
+  for (const u of pkgMirrors(cfg, rel)) {
+    try {
+      const r = await req(u, { token: cfg.token, timeout: timeout || 60000 });
+      if (r.status === 200) return r;
+      if (r.status === 404) { last = new Error('404'); continue; }
+      last = new Error('HTTP ' + r.status);
+    } catch (e) { last = e; }
+  }
+  if (last && last.message === '404') return null;
+  throw new Error('读取 ' + rel + ' 失败：' + (last ? last.message : '未知错误'));
+}
+
 async function fetchPack(cfg) {
-  const r = await req(rawBase(cfg) + 'pack.json?t=' + Date.now(), { token: cfg.token, timeout: 20000 });
-  if (r.status === 404) return null;
-  if (r.status !== 200) throw new Error('读取安装包信息失败 HTTP ' + r.status);
+  const r = await fetchPkgFile(cfg, 'pack.json', 30000);
+  if (!r) return null;
   let j;
   try { j = JSON.parse(r.body.toString('utf8')); } catch (e) { throw new Error('pack.json 无法解析'); }
   if (!j || !Array.isArray(j.parts) || !j.parts.length) return null;
@@ -154,14 +180,16 @@ async function fetchPack(cfg) {
 
 // 下载全部分片并按 sha256 校验，返回完整 zip 的 Buffer
 async function downloadPack(cfg, pack, onProgress) {
-  const base = rawBase(cfg);
-  const chunks = [];
-  for (let i = 0; i < pack.parts.length; i++) {
-    if (onProgress) onProgress({ index: i + 1, total: pack.parts.length });
-    const r = await req(base + pack.parts[i] + '?t=' + Date.now(), { token: cfg.token, timeout: 300000 });
-    if (r.status !== 200) throw new Error('下载第 ' + (i + 1) + '/' + pack.parts.length + ' 片失败 HTTP ' + r.status);
-    chunks.push(r.body);
-  }
+  let done = 0;
+  // 分片并行下载：单连接被限速时多连接能明显提速
+  const jobs = pack.parts.map((name, i) => (async () => {
+    const r = await fetchPkgFile(cfg, name, 900000);
+    if (!r) throw new Error('第 ' + (i + 1) + '/' + pack.parts.length + ' 片不存在');
+    done++;
+    if (onProgress) onProgress({ index: done, total: pack.parts.length, name });
+    return r.body;
+  })());
+  const chunks = await Promise.all(jobs);
   const buf = Buffer.concat(chunks);
   if (pack.size && buf.length !== Number(pack.size)) throw new Error('合并后大小不符（' + buf.length + ' / ' + pack.size + '）');
   if (pack.sha256) {

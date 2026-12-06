@@ -1858,7 +1858,7 @@ function renderSettings(fromNav) {
 
   // ---- 整包更新（重装级）：连内核一起换，换机重装用这个 ----
   view.append(el('div', 'section-title', '整包更新（重装级）'));
-  view.append(el('div', 'loading', '上面的更新只换代码（src）。整包更新会把 Electron 内核一起换掉，等于重装一遍，适合程序文件损坏、或想彻底对齐远端。安装包在仓库 pkg\\ 目录里，切成了几片，下载完会自动校验再替换。本机 data 目录（收藏、进度、播放源配置）不会被动。'));
+  view.append(el('div', 'loading', '上面的更新只换代码（src），几秒钟。整包更新会把 Electron 内核一起换掉，等于重装一遍，适合程序文件损坏或想彻底对齐远端。安装包在仓库 pkg\\ 目录里，切成几片下载、自动校验 sha256 再替换，本机 data 目录（收藏、进度、播放源配置）不会被动。注意：整包约 113MB，国内直连 GitHub 很慢，程序会自动走加速镜像，实测每秒 100KB 左右，大概 10~15 分钟，建议挂着别关。'));
   const pkBox = el('div', 'gh-box');
   const pkState = el('div', 'loading', '正在读取…');
   const pkBtns = el('div');
