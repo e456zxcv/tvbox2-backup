@@ -644,7 +644,7 @@ ipcMain.handle('gh:apply', async () => {
     fs.mkdirSync(SRC_DIR, { recursive: true });
     fs.cpSync(from, SRC_DIR, { recursive: true, force: true });
     const rev = await run(git, ['rev-parse', 'HEAD'], UPD_DIR);
-    writeBuild({ sha: rev.out.trim(), time: new Date().toISOString().slice(0, 16).replace('T', ' ') });
+    writeBuild({ sha: rev.out.trim(), time: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ') });
     return { ok: true, sha: rev.out.trim() };
   } catch (e) {
     return { ok: false, error: e.message };
