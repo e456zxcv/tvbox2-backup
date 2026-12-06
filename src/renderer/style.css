@@ -318,6 +318,8 @@ button, input, select { font: inherit; }
 .gh-box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; max-width: 760px; }
 .gh-box input[type=text] { width: 100%; background: var(--input); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 8px 10px; outline: none; }
 .gh-box input[type=text]:focus { border-color: var(--accent); }
+.gh-box input[type=password] { width: 100%; margin-top: 8px; background: var(--input); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 8px 10px; outline: none; }
+.gh-box input[type=password]:focus { border-color: var(--accent); }
 .gh-box .loading { margin-top: 8px; }
 .theme-swatch { display: inline-flex; gap: 5px; margin-left: 6px; }
 .theme-swatch i { width: 14px; height: 14px; border-radius: 4px; display: inline-block; border: 1px solid var(--line); }

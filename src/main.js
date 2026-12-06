@@ -557,25 +557,8 @@ ipcMain.handle('actor:stop', async () => { if (AIDX_JOB) { AIDX_JOB.stop = true;
 
 // ---------- 在线更新（GitHub 同步） ----------
 const BUILD_FILE = path.join(DATA_DIR, 'build.json');
-const UPD_DIR = path.join(DATA_DIR, 'updater');
 const SRC_DIR = __dirname;
-
-function gitExe() {
-  const cands = ['C:\\Program Files\\Git\\cmd\\git.exe', 'C:\\Program Files (x86)\\Git\\cmd\\git.exe', 'git'];
-  for (const c of cands) {
-    try { if (c === 'git') return 'git'; if (fs.existsSync(c)) return c; } catch (e) { /* ignore */ }
-  }
-  return 'git';
-}
-
-function run(cmd, args, cwd, timeout) {
-  return new Promise((resolve) => {
-    const { execFile } = require('child_process');
-    execFile(cmd, args, { cwd, timeout: timeout || 120000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
-      resolve({ ok: !err, out: String(stdout || '').trim(), err: String((err && err.message) || stderr || '').trim() });
-    });
-  });
-}
+const UPD = require('./updater.js');
 
 function readBuild() {
   try { return JSON.parse(fs.readFileSync(BUILD_FILE, 'utf8')); } catch (e) { return { sha: '', time: '' }; }
@@ -583,48 +566,41 @@ function readBuild() {
 function writeBuild(o) {
   try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(BUILD_FILE, JSON.stringify(o, null, 2), 'utf8'); } catch (e) { /* ignore */ }
 }
+function nowLocal() {
+  return new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ');
+}
 
 function ghCfg() {
   const cfg = loadCfg();
   const g = cfg.gh || {};
   return {
-    repo: g.repo || 'git@github.com:e456zxcv/tvbox2-backup.git',
+    repo: g.repo || 'https://github.com/e456zxcv/tvbox2-backup',
     branch: g.branch || 'main',
+    token: g.token || '',
     autoCheck: g.autoCheck !== false,
   };
-}
-
-async function ensureClone(g) {
-  const git = gitExe();
-  const exists = fs.existsSync(path.join(UPD_DIR, '.git'));
-  if (!exists) {
-    fs.mkdirSync(path.dirname(UPD_DIR), { recursive: true });
-    try { fs.rmSync(UPD_DIR, { recursive: true, force: true }); } catch (e) { /* ignore */ }
-    const r = await run(git, ['clone', '--depth', '1', '--branch', g.branch, g.repo, UPD_DIR], DATA_DIR, 180000);
-    if (!r.ok) throw new Error('克隆仓库失败：' + r.err);
-  }
-  return git;
 }
 
 ipcMain.handle('gh:status', async () => {
   const g = ghCfg();
   const b = readBuild();
-  return { ok: true, repo: g.repo, branch: g.branch, autoCheck: g.autoCheck, localSha: b.sha || '', localTime: b.time || '', cloned: fs.existsSync(path.join(UPD_DIR, '.git')), git: gitExe() };
+  const p = UPD.parseRepo(g.repo);
+  return {
+    ok: true, repo: g.repo, branch: g.branch, autoCheck: g.autoCheck,
+    hasToken: !!g.token, owner: p ? p.owner + '/' + p.repo : '',
+    localSha: b.sha || '', localTime: b.time || '',
+  };
 });
 
 ipcMain.handle('gh:check', async () => {
   const g = ghCfg();
   try {
-    const git = await ensureClone(g);
-    const f = await run(git, ['fetch', '--depth', '1', 'origin', g.branch], UPD_DIR, 120000);
-    if (!f.ok) throw new Error('拉取失败：' + f.err);
-    const rev = await run(git, ['rev-parse', 'origin/' + g.branch], UPD_DIR);
-    const remoteSha = rev.out.trim();
-    const info = await run(git, ['log', '-1', '--format=%s%x09%ci', remoteSha], UPD_DIR);
-    const [msg, date] = (info.out || '').split('\t');
+    const p = UPD.parseRepo(g.repo);
+    if (!p) throw new Error('仓库地址格式不对，应形如 https://github.com/用户名/仓库名');
+    const c = await UPD.fetchCommit({ owner: p.owner, repo: p.repo, branch: g.branch, token: g.token });
     const local = readBuild();
-    const hasUpdate = !!remoteSha && remoteSha.slice(0, 7) !== String(local.sha || '').slice(0, 7);
-    return { ok: true, remoteSha, date: date || '', message: msg || '', localSha: local.sha || '', localTime: local.time || '', hasUpdate };
+    const hasUpdate = !!c.sha && c.sha.slice(0, 7) !== String(local.sha || '').slice(0, 7);
+    return { ok: true, remoteSha: c.sha, date: c.date, message: c.message, localSha: local.sha || '', localTime: local.time || '', hasUpdate, repoName: p.owner + '/' + p.repo };
   } catch (e) {
     return { ok: false, error: e.message };
   }
@@ -633,19 +609,13 @@ ipcMain.handle('gh:check', async () => {
 ipcMain.handle('gh:apply', async () => {
   const g = ghCfg();
   try {
-    const git = await ensureClone(g);
-    const f = await run(git, ['fetch', '--depth', '1', 'origin', g.branch], UPD_DIR, 120000);
-    if (!f.ok) throw new Error('拉取失败：' + f.err);
-    const r = await run(git, ['reset', '--hard', 'origin/' + g.branch], UPD_DIR, 60000);
-    if (!r.ok) throw new Error('切换到最新失败：' + r.err);
-    const from = path.join(UPD_DIR, 'src');
-    if (!fs.existsSync(from)) throw new Error('仓库里没有 src 目录');
-    // 只覆盖程序代码，data 目录（配置、索引、收藏、播放进度）不动
-    fs.mkdirSync(SRC_DIR, { recursive: true });
-    fs.cpSync(from, SRC_DIR, { recursive: true, force: true });
-    const rev = await run(git, ['rev-parse', 'HEAD'], UPD_DIR);
-    writeBuild({ sha: rev.out.trim(), time: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ') });
-    return { ok: true, sha: rev.out.trim() };
+    const p = UPD.parseRepo(g.repo);
+    if (!p) throw new Error('仓库地址格式不对');
+    const c = await UPD.fetchCommit({ owner: p.owner, repo: p.repo, branch: g.branch, token: g.token });
+    const tar = await UPD.downloadTarball({ owner: p.owner, repo: p.repo, sha: c.sha, token: g.token });
+    const n = UPD.applySrcFromTarball(tar, SRC_DIR);
+    writeBuild({ sha: c.sha, time: nowLocal() });
+    return { ok: true, sha: c.sha, files: n };
   } catch (e) {
     return { ok: false, error: e.message };
   }

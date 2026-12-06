@@ -1797,9 +1797,10 @@ function renderSettings(fromNav) {
   view.append(btns);
 
   view.append(el('div', 'section-title', '在线更新（GitHub 同步）'));
-  view.append(el('div', 'loading', '程序代码、分类逻辑、播放源列表都在 GitHub 私有仓库里。这边检查到新提交就能直接下载覆盖，data 目录（配置、收藏、播放进度、演员索引）不动。'));
+  view.append(el('div', 'loading', '程序代码、分类逻辑、播放源列表都在 GitHub 仓库里。这里直接用 HTTP 下载源码包覆盖，不装 Git、不装任何别的软件。data 目录（配置、收藏、播放进度、演员索引）不动。私有库需要填一次访问令牌（GitHub 网页上点几下就能生成，不是装软件）。'));
   const ghBox = el('div', 'gh-box');
-  const ghRepo = el('input'); ghRepo.type = 'text'; ghRepo.placeholder = 'git@github.com:用户名/仓库.git';
+  const ghRepo = el('input'); ghRepo.type = 'text'; ghRepo.placeholder = 'https://github.com/用户名/仓库名';
+  const ghToken = el('input'); ghToken.type = 'password'; ghToken.placeholder = '访问令牌（公开仓库可留空）';
   const ghState = el('div', 'loading', '正在读取…');
   const ghBtns = el('div');
   ghBtns.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;margin-top:10px';
@@ -1807,31 +1808,37 @@ function renderSettings(fromNav) {
   const applyBtn = el('button', 'btn ghost', '立即更新并重启');
   applyBtn.disabled = true;
   ghBtns.append(checkBtn, applyBtn);
-  ghBox.append(ghRepo, ghState, ghBtns);
+  ghBox.append(ghRepo, ghToken, ghState, ghBtns);
   view.append(ghBox);
 
   api.ghStatus().then((s) => {
     ghRepo.value = s.repo || '';
     S.cfg.gh = Object.assign({}, S.cfg.gh || {}, { repo: s.repo, branch: s.branch, autoCheck: s.autoCheck });
-    ghState.textContent = '当前版本 ' + (s.localSha ? s.localSha.slice(0, 7) : '未知') + (s.localTime ? '（' + s.localTime + '）' : '') + '　分支 ' + s.branch + (s.cloned ? '　本地已缓存仓库' : '　首次检查会自动克隆仓库');
+    if (!S.cfg.gh.token && s.hasToken) { /* 已存过但读不到明文，保持占位提示 */ }
+    ghToken.placeholder = s.hasToken ? '已保存令牌（留空则沿用）' : '访问令牌（公开仓库可留空）';
+    ghState.textContent = '当前版本 ' + (s.localSha ? s.localSha.slice(0, 7) : '未知') + (s.localTime ? '（' + s.localTime + '）' : '') + '　分支 ' + s.branch + (s.hasToken ? '　已存令牌' : '　未存令牌');
   });
-  ghRepo.onchange = async () => {
-    S.cfg.gh = Object.assign({}, S.cfg.gh || {}, { repo: ghRepo.value.trim() });
+  const saveGh = async () => {
+    const g2 = Object.assign({}, S.cfg.gh || {});
+    g2.repo = ghRepo.value.trim();
+    if (ghToken.value.trim()) g2.token = ghToken.value.trim();
+    S.cfg.gh = g2;
     await api.saveCfg(S.cfg);
-    toast('仓库地址已保存，下次检查生效');
   };
+  ghRepo.onchange = async () => { await saveGh(); toast('仓库地址已保存'); };
+  ghToken.onchange = async () => { await saveGh(); toast(ghToken.value.trim() ? '令牌已保存到本机配置' : '令牌未修改'); };
   checkBtn.onclick = async () => {
     checkBtn.disabled = true;
     ghState.textContent = '正在从 GitHub 查询…';
+    await saveGh();
     const r = await api.ghCheck();
     checkBtn.disabled = false;
     if (!r.ok) { ghState.textContent = '检查失败：' + r.error; return; }
     if (r.hasUpdate) {
-      ghState.textContent = '发现新版本 ' + r.remoteSha.slice(0, 7) + (r.date ? '（' + r.date + '）' : '') + (r.message ? '：' + r.message : '');
+      ghState.textContent = '发现新版本 ' + r.remoteSha.slice(0, 7) + (r.date ? '（' + r.date.replace('T', ' ').slice(0, 16) + '）' : '') + (r.message ? '：' + r.message : '');
       applyBtn.disabled = false;
-      S.ghRemote = r.remoteSha;
     } else {
-      ghState.textContent = '已经是最新的（' + (r.localSha ? r.localSha.slice(0, 7) : '未知') + '），远端最新 ' + r.remoteSha.slice(0, 7) + (r.date ? '（' + r.date + '）' : '');
+      ghState.textContent = '已经是最新的（' + (r.localSha ? r.localSha.slice(0, 7) : '未知') + '），远端最新 ' + r.remoteSha.slice(0, 7) + (r.date ? '（' + r.date.replace('T', ' ').slice(0, 16) + '）' : '');
       applyBtn.disabled = true;
     }
   };
@@ -1840,7 +1847,7 @@ function renderSettings(fromNav) {
     ghState.textContent = '正在下载并覆盖程序文件…';
     const r = await api.ghApply();
     if (!r.ok) { ghState.textContent = '更新失败：' + r.error; applyBtn.disabled = false; return; }
-    ghState.textContent = '已更新到 ' + r.sha.slice(0, 7) + '，正在重启…';
+    ghState.textContent = '已更新到 ' + r.sha.slice(0, 7) + '（' + r.files + ' 个文件），正在重启…';
     await api.relaunch();
   };
 
