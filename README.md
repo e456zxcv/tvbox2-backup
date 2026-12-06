@@ -1,26 +1,35 @@
 # TVBox 2（自建版）备份仓库
 
-自用 Electron 影视聚合客户端的源码与恢复备份。仅作异地备份，不对外分发。
+自用的 Electron 影视聚合客户端：源码、播放源配置、完整安装包都在这里，改完推上来，任何一台机器都能拉回去。
 
-## 内容
+## 目录
 
-- `src/main.js` 主进程（采集站请求、分类聚合、演员索引、配置读写）
-- `src/preload.js` IPC 暴露
-- `src/renderer/` 界面 index.html / app.js / style.css / vendor/hls.min.js
-- `package.json` `package-lock.json` 依赖（electron 33.4.11、hls.js）
-- `data/config.json` 站点与界面配置（含当前 9 个采集站地址）
-- `tvbox2-backup-YYYYMMDD.zip` 可直接解压使用的完整源码包
+- `src/` 程序本体（`main.js` 主进程 / `preload.js` IPC / `renderer/` 界面 / `updater.js` 在线更新）
+- `pkg/` 整包安装包（切成 3 片，每片 50MB 以内）+ `pack.json` 版本与校验信息
+- `restore.ps1` 新机器一键恢复脚本
+- `pack.ps1` / `split_pkg.ps1` / `sync.ps1` 本地打包与推送脚本（本机用的，不影响运行）
+- `tvbox2-backup-YYYYMMDD.zip` 源码快照
 
-## 恢复（新机器）
+## 两种更新方式
 
-1. 装 Node 18+，解压 zip 到任意目录
-2. `npm install`
-3. `npx electron .` 直接运行
-4. 或做便携版：取 electron 33.4.11 便携包，把 resources\app 换成本项目，双击 exe
+| 方式 | 大小 | 用途 |
+| --- | --- | --- |
+| 设置 → 在线更新 | 几 KB～几十 KB | 日常改代码、改播放源、加分类，点「检查更新 → 立即更新并重启」 |
+| 设置 → 整包更新（重装级） | 约 113 MB | 连 Electron 内核一起换，程序文件损坏或想彻底对齐远端 |
 
-数据目录为 exe 同级 `data\`，把 `config.json` 放进去即自动读取。
-演员索引 `data\actor-index.json` 约 9MB，未纳入仓库，首次启动后到「设置 → 演员索引」点「从头重建」即可再生。
+两种都不动 `data\` 目录（站点配置、收藏、播放进度、演员索引都在那里）。
+
+## 新机器恢复
+
+装好系统后：
+
+1. 浏览器打开本仓库，把 `restore.ps1` 下载到任意文件夹（建议英文路径）
+2. 右键 → 使用 PowerShell 运行
+3. 脚本会从加速镜像拉 3 个分片、合并、按 `pack.json` 里的 sha256 校验、解压出 `TVBox 2` 文件夹
+4. 进文件夹双击 `install.bat` 装到本机并建桌面快捷方式；也可以直接运行 `TVBox 2.exe`
+
+注意：国内直连 `raw.githubusercontent.com` 只有十几 KB/s，脚本走的是 `ghfast.top` 镜像（约 100~200 KB/s），113MB 大概 10~15 分钟。
 
 ## 说明
 
-采集站接口来自第三方公开 API，本项目仅本地聚合展示。仓库保持 private，请勿公开。
+采集站接口来自第三方公开 API，本项目仅本地聚合展示。仓库已设为 public，方便无令牌更新。
