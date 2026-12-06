@@ -135,4 +135,43 @@ function applySrcFromTarball(tarBuf, srcDir) {
   return pick.size;
 }
 
-module.exports = { parseRepo, fetchCommit, downloadTarball, extractTarGz, applySrcFromTarball, req };
+// ---------- 整包更新（重装级）：仓库 pkg\ 目录里放着切好片的安装包 ----------
+const crypto = require('crypto');
+
+function rawBase(cfg) {
+  return 'https://raw.githubusercontent.com/' + cfg.owner + '/' + cfg.repo + '/' + (cfg.branch || 'main') + '/pkg/';
+}
+
+async function fetchPack(cfg) {
+  const r = await req(rawBase(cfg) + 'pack.json?t=' + Date.now(), { token: cfg.token, timeout: 20000 });
+  if (r.status === 404) return null;
+  if (r.status !== 200) throw new Error('读取安装包信息失败 HTTP ' + r.status);
+  let j;
+  try { j = JSON.parse(r.body.toString('utf8')); } catch (e) { throw new Error('pack.json 无法解析'); }
+  if (!j || !Array.isArray(j.parts) || !j.parts.length) return null;
+  return j;
+}
+
+// 下载全部分片并按 sha256 校验，返回完整 zip 的 Buffer
+async function downloadPack(cfg, pack, onProgress) {
+  const base = rawBase(cfg);
+  const chunks = [];
+  for (let i = 0; i < pack.parts.length; i++) {
+    if (onProgress) onProgress({ index: i + 1, total: pack.parts.length });
+    const r = await req(base + pack.parts[i] + '?t=' + Date.now(), { token: cfg.token, timeout: 300000 });
+    if (r.status !== 200) throw new Error('下载第 ' + (i + 1) + '/' + pack.parts.length + ' 片失败 HTTP ' + r.status);
+    chunks.push(r.body);
+  }
+  const buf = Buffer.concat(chunks);
+  if (pack.size && buf.length !== Number(pack.size)) throw new Error('合并后大小不符（' + buf.length + ' / ' + pack.size + '）');
+  if (pack.sha256) {
+    const sha = crypto.createHash('sha256').update(buf).digest('hex');
+    if (sha !== String(pack.sha256).toLowerCase()) throw new Error('分片合并后校验失败（sha256 不一致），可能下载不完整');
+  }
+  return buf;
+}
+
+module.exports = {
+  parseRepo, fetchCommit, downloadTarball, extractTarGz, applySrcFromTarball, req,
+  fetchPack, downloadPack,
+};

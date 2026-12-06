@@ -16,5 +16,8 @@ contextBridge.exposeInMainWorld('api', {
   ghStatus: () => ipcRenderer.invoke('gh:status'),
   ghCheck: () => ipcRenderer.invoke('gh:check'),
   ghApply: () => ipcRenderer.invoke('gh:apply'),
+  ghPackCheck: () => ipcRenderer.invoke('gh:packCheck'),
+  ghPackApply: () => ipcRenderer.invoke('gh:packApply'),
+  onPackProgress: (fn) => { ipcRenderer.on('gh:packProgress', (_e, d) => fn(d)); },
   relaunch: () => ipcRenderer.invoke('app:relaunch'),
 });

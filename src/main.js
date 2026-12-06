@@ -5,6 +5,7 @@ const http = require('http');
 const https = require('https');
 const zlib = require('zlib');
 const { URL, resolve: resolveUrl } = require('url');
+const { execFile } = require('child_process');
 
 // ---------- 便携化：数据目录放在 exe 同级 data 下 ----------
 const exeDir = path.dirname(app.getPath('exe'));
@@ -618,6 +619,84 @@ ipcMain.handle('gh:apply', async () => {
     return { ok: true, sha: c.sha, files: n };
   } catch (e) {
     return { ok: false, error: e.message };
+  }
+});
+
+// ---------- 整包更新：从仓库 pkg\ 拉切好的安装包，退出后整体替换 ----------
+const PACK_FILE = path.join(DATA_DIR, 'pack-info.json');
+function readPackInfo() {
+  try { return JSON.parse(fs.readFileSync(PACK_FILE, 'utf8')); } catch (e) { return { version: '', time: '' }; }
+}
+function writePackInfo(o) {
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(PACK_FILE, JSON.stringify(o, null, 2), 'utf8'); } catch (e) { /* ignore */ }
+}
+
+ipcMain.handle('gh:packCheck', async () => {
+  const g = ghCfg();
+  const local = readPackInfo();
+  try {
+    const p = UPD.parseRepo(g.repo);
+    if (!p) throw new Error('仓库地址格式不对');
+    const pack = await UPD.fetchPack({ owner: p.owner, repo: p.repo, branch: g.branch, token: g.token });
+    if (!pack) return { ok: true, local: local.version || '', remote: '', hasUpdate: false, none: true, sizeMB: 0 };
+    return {
+      ok: true, local: local.version || '', remote: pack.version,
+      hasUpdate: String(pack.version) !== String(local.version || ''),
+      parts: pack.parts.length, sizeMB: Math.round(Number(pack.size || 0) / 1048576), built: pack.built || '',
+    };
+  } catch (e) {
+    return { ok: false, error: e.message, local: local.version || '' };
+  }
+});
+
+ipcMain.handle('gh:packApply', async (e) => {
+  const g = ghCfg();
+  try {
+    const p = UPD.parseRepo(g.repo);
+    if (!p) throw new Error('仓库地址格式不对');
+    const pack = await UPD.fetchPack({ owner: p.owner, repo: p.repo, branch: g.branch, token: g.token });
+    if (!pack) throw new Error('仓库里还没有安装包（缺少 pkg/pack.json）');
+    e.sender.send('gh:packProgress', { phase: 'download', text: '开始下载 ' + pack.parts.length + ' 个分片，共约 ' + Math.round(Number(pack.size || 0) / 1048576) + ' MB' });
+    const buf = await UPD.downloadPack({ owner: p.owner, repo: p.repo, branch: g.branch, token: g.token }, pack, (o) => {
+      e.sender.send('gh:packProgress', { phase: 'download', text: '已下载分片 ' + o.index + '/' + o.total });
+    });
+    e.sender.send('gh:packProgress', { phase: 'unzip', text: '校验通过，正在解压…' });
+
+    const tmpRoot = path.join(app.getPath('temp'), 'tvbox2-pack-' + Date.now());
+    const zipPath = path.join(tmpRoot, 'pack.zip');
+    const outDir = path.join(tmpRoot, 'new');
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(zipPath, buf);
+    await new Promise((resolve, reject) => {
+      execFile('tar.exe', ['-xf', zipPath, '-C', outDir], { windowsHide: true }, (err) => (err ? reject(new Error('解压失败：' + err.message)) : resolve()));
+    });
+
+    // Electron 包里 exe 与 resources 同级
+    const exeName = path.basename(process.execPath);
+    const hasExe = fs.existsSync(path.join(outDir, exeName)) || fs.existsSync(path.join(outDir, 'TVBox 2.exe'));
+    if (!hasExe) throw new Error('解压结果里找不到主程序，安装包结构不对');
+
+    const dst = path.dirname(process.execPath);
+    const batPath = path.join(tmpRoot, 'apply.bat');
+    const lines = [
+      '@echo off',
+      'timeout /t 2 /nobreak >nul',
+      ':wait',
+      'tasklist /FI "IMAGENAME eq ' + exeName + '" 2>nul | find /i "' + exeName + '" >nul',
+      'if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)',
+      'robocopy "' + outDir + '" "' + dst + '" /E /XF debug.log /NFL /NDL /NJH /NJS /R:1 /W:1',
+      'start "" "' + path.join(dst, exeName) + '"',
+      'rmdir /s /q "' + tmpRoot + '"',
+    ];
+    fs.writeFileSync(batPath, lines.join('\r\n'), 'ascii');
+    writePackInfo({ version: pack.version, time: nowLocal(), sha256: pack.sha256 || '' });
+
+    e.sender.send('gh:packProgress', { phase: 'apply', text: '程序将退出并自动替换，几秒后自动重启' });
+    execFile('cmd.exe', ['/c', 'start', '', '/min', batPath], { windowsHide: true, detached: true });
+    setTimeout(() => app.exit(0), 800);
+    return { ok: true, version: pack.version };
+  } catch (err) {
+    return { ok: false, error: err.message };
   }
 });
 

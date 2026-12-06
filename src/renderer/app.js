@@ -1855,6 +1855,51 @@ function renderSettings(fromNav) {
   info.style.marginTop = '18px';
   api.info().then((i) => { info.textContent = '配置目录：' + i.dataDir + '　版本 ' + i.version; });
   view.append(info);
+
+  // ---- 整包更新（重装级）：连内核一起换，换机重装用这个 ----
+  view.append(el('div', 'section-title', '整包更新（重装级）'));
+  view.append(el('div', 'loading', '上面的更新只换代码（src）。整包更新会把 Electron 内核一起换掉，等于重装一遍，适合程序文件损坏、或想彻底对齐远端。安装包在仓库 pkg\\ 目录里，切成了几片，下载完会自动校验再替换。本机 data 目录（收藏、进度、播放源配置）不会被动。'));
+  const pkBox = el('div', 'gh-box');
+  const pkState = el('div', 'loading', '正在读取…');
+  const pkBtns = el('div');
+  pkBtns.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;margin-top:10px';
+  const pkCheckBtn = el('button', 'btn ghost', '检查安装包');
+  const pkApplyBtn = el('button', 'btn primary', '下载整包并重装');
+  pkApplyBtn.disabled = true;
+  pkBtns.append(pkCheckBtn, pkApplyBtn);
+  pkBox.append(pkState, pkBtns);
+  view.append(pkBox);
+
+  const showPack = (r) => {
+    if (!r.ok) { pkState.textContent = '读取失败：' + r.error; return; }
+    if (r.none) { pkState.textContent = '仓库里还没有安装包（pkg/pack.json 不存在）'; return; }
+    if (r.hasUpdate) {
+      pkState.textContent = '远端安装包 v' + r.remote + '（' + r.parts + ' 片，共 ' + r.sizeMB + ' MB，' + (r.built || '') + '），本机 ' + (r.local ? 'v' + r.local : '未重装过');
+      pkApplyBtn.disabled = false;
+    } else {
+      pkState.textContent = '本机整包已是 v' + r.local + '，与远端一致';
+      pkApplyBtn.disabled = true;
+    }
+  };
+  api.ghPackCheck().then(showPack);
+  pkCheckBtn.onclick = async () => {
+    pkCheckBtn.disabled = true;
+    pkState.textContent = '正在查询安装包…';
+    const r = await api.ghPackCheck();
+    pkCheckBtn.disabled = false;
+    showPack(r);
+  };
+  if (api.onPackProgress) {
+    api.onPackProgress((d) => { pkState.textContent = d.text || ''; });
+  }
+  pkApplyBtn.onclick = async () => {
+    if (!confirm('将下载整包并覆盖程序文件，程序会退出后自动重启。收藏和播放进度保留。继续？')) return;
+    pkApplyBtn.disabled = true;
+    pkState.textContent = '正在准备…';
+    const r = await api.ghPackApply();
+    if (!r.ok) { pkState.textContent = '整包更新失败：' + r.error; pkApplyBtn.disabled = false; return; }
+    pkState.textContent = '已下载 v' + r.version + '，程序即将退出并替换文件…';
+  };
 }
 
 /* ---------------- 事件绑定 ---------------- */

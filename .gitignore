@@ -4,3 +4,5 @@ data/actor-index.json
 *.log
 backup-*/
 resources/
+dist/
+TVBox2-*.zip

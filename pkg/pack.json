@@ -1,0 +1,12 @@
+{
+  "version": "0.1.0",
+  "name": "TVBox2-0.1.0.zip",
+  "size": 118742986,
+  "sha256": "fadfad167f61e4dee75812094566b2e52eb00b4bd83066af358cec46afaa3cb4",
+  "parts": [
+    "TVBox2-0.1.0.zip.part01",
+    "TVBox2-0.1.0.zip.part02",
+    "TVBox2-0.1.0.zip.part03"
+  ],
+  "built": "2026-12-06 22:39"
+}
