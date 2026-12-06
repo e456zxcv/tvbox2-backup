@@ -24,6 +24,8 @@ function req(url, opts) {
     const headers = Object.assign({
       'User-Agent': 'TVBox2-Updater',
       'Accept': 'application/vnd.github+json',
+      'Cache-Control': 'no-cache',
+      'Pragma': 'no-cache',
     }, o.headers || {});
     if (o.token) headers.Authorization = 'Bearer ' + o.token;
     const r = https.request({
