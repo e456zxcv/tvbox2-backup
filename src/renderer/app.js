@@ -947,7 +947,7 @@ async function loadSearchMore() {
       const dsBtn = el('button', 'btn ghost deep-btn', '快速扫描各站目录（约 2~3 分钟）');
       dsBtn.onclick = () => { dsBtn.remove(); deepScan(Q.kw, Q, { from: 1, to: 60 }); };
       Q.more.append(dsBtn);
-      Q.more.append(el('div', 'hint-line', '站点搜索接口只做片名包含匹配，而且有 7 个站根本不支持搜索。快速扫描按更新时间翻每站最新 1200 条，找不到再点「深挖」往下翻老片。'));
+      Q.more.append(el('div', 'hint-line', '站点搜索接口只做片名包含匹配，还有 ' + enabledSites().filter((s) => s.searchable === false).length + ' 个站不支持搜索。快速扫描按更新时间翻每站最新 1200 条，找不到再点「深挖」往下翻老片。'));
     }
   } else {
     Q.more.append(el('div', 'loading', '滚动继续加载 · 已显示 ' + Q.grid.children.length + ' 条'));
