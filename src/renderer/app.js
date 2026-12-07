@@ -68,6 +68,52 @@ const SUBS = {
   少儿: [{ name: '少儿', re: /少儿|儿童|亲子/ }],
 };
 
+// 类型细分：源站的分类太粗（电影基本只有「动作片/喜剧片/爱情片」，电视剧只按地区，
+// 动漫只有「国产/日本」），所以这一类改成扫整个大类的条目，再拿条目自带的「类型」
+// 和片名判断，比依赖站点分类覆盖面更全。名字和上面 SUBS 重名的，以这里的规则为准。
+const GENRE = {
+  电影: [
+    { name: '动作', re: /动作|武打|功夫|枪战|武侠/ },
+    { name: '喜剧', re: /喜剧|搞笑|无厘头/ },
+    { name: '爱情', re: /爱情|言情|恋爱|浪漫/ },
+    { name: '犯罪', re: /犯罪|黑帮|警匪|罪案|杀手|劫|缉毒|诈骗/ },
+    { name: '悬疑', re: /悬疑|推理|侦探|谜|惊悚/ },
+    { name: '科幻', re: /科幻|未来|星球|太空|宇宙|机器/ },
+    { name: '恐怖', re: /恐怖|鬼|灵异|丧尸|驱魔/ },
+    { name: '战争', re: /战争|抗战|军事|二战|战役|狙击/ },
+    { name: '古装', re: /古装|历史|宫廷|江湖/ },
+    { name: '剧情', re: /剧情|文艺|传记|文艺片/ },
+    { name: '动画', re: /动画|动漫/ },
+  ],
+  电视剧: [
+    // 「历史」不算古装：带历史标签的往往是抗战、年代剧，实测会混进来
+    { name: '古装', re: /古装|宫廷|宫斗|武侠|仙侠|朝代|穿越|江湖/, no: /抗日|抗战|谍战|现代|都市|年代/ },
+    { name: '现代', re: /现代|都市|职场|商战|生活|家庭|青春|校园|情感/, no: /古装|宫廷|武侠|仙侠|年代/ },
+    { name: '悬疑', re: /悬疑|推理|侦探|罪案|谍战|迷雾/ },
+    { name: '犯罪', re: /犯罪|警匪|刑侦|缉毒|黑帮|反腐/ },
+    { name: '爱情', re: /爱情|言情|甜宠|恋|婚/ },
+    { name: '战争', re: /战争|抗战|军事|年代|革命/ },
+    { name: '喜剧', re: /喜剧|搞笑|情景|轻喜/ },
+    { name: '科幻', re: /科幻|奇幻|玄幻|未来/ },
+  ],
+  动漫: [
+    { name: '热血', re: /热血|战斗|格斗|冒险|王道/ },
+    { name: '恋爱', re: /恋爱|爱情|后宫|少女|纯爱/ },
+    { name: '搞笑', re: /搞笑|喜剧|日常|沙雕/ },
+    { name: '科幻', re: /科幻|机甲|未来|赛博|宇宙/ },
+    { name: '奇幻', re: /奇幻|魔法|异世界|转生|仙侠|神魔/ },
+    { name: '悬疑', re: /悬疑|推理|惊悚|恐怖|犯罪/ },
+    { name: '国漫', re: /国漫|国产|中国/ },
+    { name: '剧场版', re: /剧场版|电影版|OVA|OAD|特别篇|番外/i },
+  ],
+};
+
+function genreOf(bucket, sub) {
+  const list = GENRE[bucket];
+  if (!list) return null;
+  return list.find((g) => g.name === sub) || null;
+}
+
 // 伦理片按地区筛：源站只有"港台三级/西方伦理/日本伦理"这类粗分类，
 // 更细的地区只能靠影片的 vod_area 字段自己过滤。
 const ETH_AREA = {
@@ -389,14 +435,16 @@ function movieCard(it, site, onClick, hint) {
 
 /* ---------------- 分类列表 ---------------- */
 function catMetaText(name, b) {
-  const extra = name === '综艺' ? 4 : (name === '体育' ? 1 : 0);
+  const extra = name === '综艺' ? 4 : (name === '体育' ? 1 : (GENRE[name] ? GENRE[name].length : 0));
   return b.sites.size + ' 个源 · ' + b.subs.size + ' 个子分类' + (extra ? ' + ' + extra + ' 个类型聚合' : '');
 }
 function subListFor(bucket) {
   const b = S.cats.get(bucket);
   const ruleOrder = (SUBS[bucket] || []).map((x) => x.name);
   const forced = bucket === '体育' ? ['UFC'] : (bucket === '综艺' ? ['音综', '游综', '真人秀', '脱口秀'] : []);
-  const names = [...new Set([...ruleOrder, ...b.subs.keys(), ...forced])];
+  const genre = (GENRE[bucket] || []).map((x) => x.name);
+  // 类型细分排在最前，重名时以它为准（它比站点分类覆盖更全）
+  const names = [...new Set([...genre, ...ruleOrder, ...b.subs.keys(), ...forced])];
   if (bucket === '伦理片') {
     // 伦理片再加一层"按来源站点"的细分
     const siteKeys = [];
@@ -479,6 +527,10 @@ function renderBucket(bucket, sub, fromNav) {
   if (bucket === '伦理片' && ETH_AREA[sub]) {
     view.append(el('div', 'hint-line', '按影片的「地区」字段筛选：汇总各站真人伦理片后只留地区属于「' + sub + '」的。源站没有这么细的分类，切换后要翻几页才凑齐，第一次会慢一点。'));
   }
+  const gNow = genreOf(bucket, sub);
+  if (gNow) {
+    view.append(el('div', 'hint-line', '按类型细分：汇总各站该大类的全部条目，保留「类型」或片名命中「' + sub + '」的。采集站很少给这么细的分类，所以是本地筛选，第一次切换要翻几页才凑齐，同名影片只留一部。'));
+  }
 
   const grid = el('div', 'grid');
   view.append(grid);
@@ -521,6 +573,24 @@ function listTargets(bucket, sub) {
         const site = siteByKey(siteKey);
         if (!site || !site.enabled) continue;
         for (const tid of tids) out.push({ site, typeId: tid, areaRe: ETH_AREA[sub] });
+      }
+    }
+    return out;
+  }
+  // 类型细分（古装/犯罪/热血…）：把该大类下所有站点的分类都扫一遍，再按条目的类型或片名过滤
+  const g = genreOf(bucket, sub);
+  if (g) {
+    const used = new Set();
+    for (const [, m] of b.subs) {
+      for (const [siteKey, tids] of m) {
+        const site = siteByKey(siteKey);
+        if (!site || !site.enabled) continue;
+        for (const tid of tids) {
+          const k = site.key + ':' + tid;
+          if (used.has(k)) continue;
+          used.add(k);
+          out.push({ site, typeId: tid, genreRe: g.re, genreNo: g.no || null });
+        }
       }
     }
     return out;
@@ -589,6 +659,11 @@ async function loadListMore() {
     for (const it of (r.items || [])) {
       if (adultBlocked(it)) continue;
       if (t.areaRe && !t.areaRe.test(String(it.area || ''))) continue;
+      if (t.genreRe) {
+        const all = String(it.typeName || '') + ' ' + String(it.klass || '') + ' ' + String(it.name || '');
+        if (!t.genreRe.test(all)) continue;
+        if (t.genreNo && t.genreNo.test(String(it.klass || '') + ' ' + String(it.name || ''))) continue;
+      }
       if (t.latest) {
         if (t.anyType && !ETH_TYPE_RE.test(String(it.typeName || ''))) continue;
         const pd = String(it.pubdate || '').slice(0, 10);
@@ -609,7 +684,7 @@ async function loadListMore() {
       const key = t.site.key + ':' + it.id;
       if (L.seen.has(key)) continue;
       L.seen.add(key);
-      if (L.bucket === '伦理片') {           // 各站常有同片，按片名去重
+      if (L.bucket === '伦理片' || genreOf(L.bucket, L.sub)) {   // 筛选类会跨站重复，按片名去重
         const nm = (it.name || '').replace(/\s+/g, '');
         if (L.seenName.has(nm)) continue;
         L.seenName.add(nm);
@@ -649,8 +724,8 @@ async function loadListMore() {
     setStatus('分类：伦理片 / 最新伦理片 · 已显示 ' + L.grid.children.length + ' 部');
     return;
   }
-  // 地区筛选会把大部分条目筛掉，一页常常没几条；自动再翻一轮补上
-  if (added < 6 && anyMore && L.grid.children.length < 16 && (L.auto || 0) < 2 && L.sub && ETH_AREA[L.sub]) {
+  // 地区/类型筛选会把大部分条目筛掉，一页常常没几条；自动再翻几轮补上
+  if (added < 6 && anyMore && L.grid.children.length < 16 && (L.auto || 0) < 3 && (ETH_AREA[L.sub] || genreOf(L.bucket, L.sub))) {
     L.auto = (L.auto || 0) + 1;
     L.loading = false;
     L.more.append(el('div', 'loading', '正在往后翻页补足条目…'));

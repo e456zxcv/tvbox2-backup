@@ -134,6 +134,7 @@ function normItem(item) {
     pic: String(item.vod_pic ?? item.pic ?? '').trim(),
     remarks: String(item.vod_remarks ?? item.note ?? '').trim(),
     typeName: String(item.type_name ?? '').trim(),
+    klass: String(item.vod_class ?? '').trim(),
     year: String(item.vod_year ?? '').trim(),
     area: String(item.vod_area ?? '').trim(),
     score: String(item.vod_score ?? '').trim(),
@@ -167,6 +168,7 @@ function parseDetail(raw, id) {
     pic: String(raw.vod_pic || '').trim(),
     remarks: String(raw.vod_remarks || '').trim(),
     typeName: String(raw.type_name || '').trim(),
+    klass: String(raw.vod_class || '').trim(),
     year: String(raw.vod_year || '').trim(),
     area: String(raw.vod_area || '').trim(),
     pubdate: String(raw.vod_pubdate || '').trim(),
@@ -186,7 +188,7 @@ function pageItem(api, raw) {
   cacheSet(api + '|' + d.id, d);
   return {
     id: d.id, name: d.name, pic: d.pic, remarks: d.remarks,
-    typeName: d.typeName, year: d.year, area: d.area, pubdate: d.pubdate, time: d.time,
+    typeName: d.typeName, klass: d.klass, year: d.year, area: d.area, pubdate: d.pubdate, time: d.time,
     score: d.score, actor: d.actor,
   };
 }
