@@ -13,7 +13,9 @@ if (Test-Path (Join-Path $root 'dist')) { Remove-Item (Join-Path $root 'dist') -
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 
 Write-Host '复制 Electron 运行时…'
-robocopy $el $dist /E /NFL /NDL /NJH /NJS /XD data /XF debug.log | Out-Null
+$rc = Join-Path $env:SystemRoot 'System32\robocopy.exe'
+if (-not (Test-Path $rc)) { $rc = 'robocopy' }
+& $rc $el $dist /E /NFL /NDL /NJH /NJS /XD data /XF debug.log | Out-Null
 if ($LASTEXITCODE -le 7) { $global:LASTEXITCODE = 0 }
 
 Write-Host '写入 app…'
@@ -21,6 +23,8 @@ $app = Join-Path $dist 'resources\app'
 Remove-Item $app -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path $app -Force | Out-Null
 Copy-Item (Join-Path $root 'src') $app -Recurse -Force
+# 包内绝不能带本机站点列表，否则等于把片源又发出去
+Remove-Item (Join-Path $app 'src\sites.local.json') -Force -ErrorAction SilentlyContinue
 $pkg = Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
 $pkg2 = [ordered]@{
   name         = 'tvbox2'
