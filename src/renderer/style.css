@@ -459,3 +459,16 @@ button, input, select { font: inherit; }
   opacity: .8;
 }
 .sponsor-btn:hover { opacity: 1; color: var(--accent); }
+
+/* 内容过滤密码框 */
+.pin-modal { max-width: 420px; }
+.pin-boxes { display: flex; gap: 10px; margin: 14px 0 8px; flex-wrap: wrap; }
+.pin-input {
+  flex: 1 1 150px; min-width: 140px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  font-size: 16px; letter-spacing: 4px; font-family: inherit;
+}
+.pin-input:focus { outline: none; border-color: var(--accent); }
+.pin-msg { min-height: 18px; font-size: 12.5px; color: var(--muted); }
+.pin-msg.bad { color: #d9534f; }
+.pin-row { display: flex; gap: 10px; margin-top: 12px; }

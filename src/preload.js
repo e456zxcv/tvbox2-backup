@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('api', {
   loadCfg: () => ipcRenderer.invoke('cfg:load'),
   saveCfg: (cfg) => ipcRenderer.invoke('cfg:save', cfg),
+  pinHash: (pin, salt) => ipcRenderer.invoke('cfg:pinHash', { pin, salt }),
   cates: (api) => ipcRenderer.invoke('cms:cates', { api }),
   page: (p) => ipcRenderer.invoke('cms:page', p),
   detail: (api, id) => ipcRenderer.invoke('cms:detail', { api, id }),

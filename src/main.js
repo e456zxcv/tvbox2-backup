@@ -22,7 +22,7 @@ const DEFAULT_SITES = [
 const DEFAULT_CFG = {
   version: 3,
   sites: DEFAULT_SITES,
-  ui: { hideExplain: true, pageSizeHint: 20, adultMode: false },
+  ui: { hideExplain: true, pageSizeHint: 20, adultMode: true },
 };
 
 function loadCfg() {
@@ -302,6 +302,12 @@ ipcMain.handle('speed:test', async (_e, { entries }) => {
 
 ipcMain.handle('cfg:load', async () => loadCfg());
 ipcMain.handle('cfg:save', async (_e, cfg) => saveCfg(cfg));
+
+// 成人模式密码：只在主进程算哈希，界面上永远拿不到明文或可反推的东西
+ipcMain.handle('cfg:pinHash', async (_e, { pin, salt }) => {
+  const crypto = require('crypto');
+  return crypto.createHash('sha256').update(String(salt) + ':' + String(pin) + ':tvbox2').digest('hex');
+});
 
 ipcMain.handle('cms:cates', async (_e, { api }) => {
   const t0 = Date.now();

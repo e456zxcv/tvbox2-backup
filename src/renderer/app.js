@@ -393,7 +393,8 @@ async function loadLatest(grid) {
 // 分两层：类型名（分类名）只要命中就是成人分类；片名命中露骨词也算。
 const ADULT_TYPE_RE = /伦理|写真|热舞|里番|成人|无码|無码|有码|三级|情色|色情|自拍|偷拍|福利|艳情|擦边|18禁|无修|無修/i;
 const ADULT_NAME_RE = /寝取|NTR|调教|痴女|巨乳|人妻|援交|自慰|乱伦|淫|猥亵|下流|肉便|母娘|近親|强奸|轮奸|露出|约啪|裸|私拍|porn|sex|hentai|18禁|r18/i;
-function adultModeOn() { return !!(S.cfg && S.cfg.ui && S.cfg.ui.adultMode === true); }
+// 默认屏蔽：配置里没写过 ui.adultMode 时按「屏蔽开启」处理，老配置升级上来也一致
+function adultModeOn() { return !(S.cfg && S.cfg.ui && S.cfg.ui.adultMode === false); }
 function adultType(tn) { return ADULT_TYPE_RE.test(String(tn || '')); }
 function adultBlocked(it) {
   if (!adultModeOn()) return false;
@@ -402,6 +403,135 @@ function adultBlocked(it) {
 }
 // 成人模式开启时，整个「伦理片」大类连同入口一并隐藏
 function bucketHidden(name) { return adultModeOn() && name === '伦理片'; }
+
+/* ---- 成人模式密码：本机设、本机校验，config 里只存哈希 ---- */
+function adultPinSaved() {
+  const ui = (S.cfg && S.cfg.ui) || {};
+  return ui.adultPin && ui.adultPin.hash ? ui.adultPin : null;
+}
+function adultLockLeft() {
+  const ui = (S.cfg && S.cfg.ui) || {};
+  const until = Number((ui.adultLock && ui.adultLock.until) || 0);
+  return until > Date.now() ? Math.ceil((until - Date.now()) / 1000) : 0;
+}
+async function adultLockFail() {
+  S.cfg.ui = S.cfg.ui || {};
+  const l = S.cfg.ui.adultLock || { count: 0, until: 0 };
+  l.count = Number(l.count || 0) + 1;
+  if (l.count >= 5) { l.count = 0; l.until = Date.now() + 60 * 1000; }
+  S.cfg.ui.adultLock = l;
+  await api.saveCfg(S.cfg);
+  return adultLockLeft();
+}
+async function adultPinSet(pin) {
+  const salt = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const hash = await api.pinHash(pin, salt);
+  S.cfg.ui = S.cfg.ui || {};
+  S.cfg.ui.adultPin = { salt, hash };
+  S.cfg.ui.adultLock = { count: 0, until: 0 };
+  await api.saveCfg(S.cfg);
+}
+async function adultPinCheck(pin) {
+  const p = adultPinSaved();
+  if (!p) return false;
+  const hash = await api.pinHash(pin, p.salt);
+  return hash === p.hash;
+}
+async function setAdultMode(on) {
+  S.cfg.ui = S.cfg.ui || {};
+  S.cfg.ui.adultMode = on;
+  S.cfg.ui.adultLock = { count: 0, until: 0 };
+  await api.saveCfg(S.cfg);
+}
+
+function openAdultPin() {
+  const left0 = adultLockLeft();
+  if (left0) { toast('密码试错次数过多，请 ' + left0 + ' 秒后再试', 4000); return; }
+  document.querySelector('.mask')?.remove();
+  const has = !!adultPinSaved();
+  const willUnlock = adultModeOn();
+  const mask = el('div', 'mask');
+  const modal = el('div', 'modal pin-modal');
+  const head = el('div', 'modal-head');
+  head.append(el('div', 'modal-title', has ? '内容过滤 · 输入密码' : '内容过滤 · 设置密码'));
+  const x = el('button', 'modal-x', '关闭');
+  x.onclick = () => mask.remove();
+  head.append(x);
+  modal.append(head);
+
+  modal.append(el('div', 'modal-note', has
+    ? (willUnlock ? '当前处于屏蔽状态。输入 4 位数字密码，验证通过后解除屏蔽。' : '当前屏蔽已解除。输入 4 位数字密码，验证通过后重新开启屏蔽。')
+    : '第一次使用，先设一个 4 位数字密码。密码只存在本机，设好后即可解除屏蔽；以后每次切换都要输它。'));
+
+  const field = (ph, attrs) => {
+    const i = el('input', 'pin-input');
+    i.type = 'password';
+    i.inputMode = 'numeric';
+    i.autocomplete = 'off';
+    i.maxLength = 6;
+    i.placeholder = ph;
+    if (attrs) Object.assign(i, attrs);
+    return i;
+  };
+  const boxes = el('div', 'pin-boxes');
+  const p1 = field(has ? '4 位密码' : '设置 4 位密码');
+  boxes.append(p1);
+  let p2 = null;
+  if (!has) { p2 = field('再输一遍'); boxes.append(p2); }
+  modal.append(boxes);
+
+  const msg = el('div', 'pin-msg', '');
+  modal.append(msg);
+
+  const row = el('div', 'pin-row');
+  const ok = el('button', 'btn primary', has ? (willUnlock ? '验证并解除屏蔽' : '验证并开启屏蔽') : '保存并解除屏蔽');
+  const cancel = el('button', 'btn ghost', '取消');
+  cancel.onclick = () => mask.remove();
+  row.append(ok, cancel);
+  modal.append(row);
+  mask.append(modal);
+  document.body.append(mask);
+  mask.onclick = (e) => { if (e.target === mask) mask.remove(); };
+  setTimeout(() => p1.focus(), 60);
+
+  const submit = async () => {
+    const left = adultLockLeft();
+    if (left) { msg.textContent = '试错次数过多，请 ' + left + ' 秒后再试'; msg.className = 'pin-msg bad'; return; }
+    const a = String(p1.value || '').trim();
+    if (!/^\d{4,6}$/.test(a)) { msg.textContent = '请输入 4~6 位数字'; msg.className = 'pin-msg bad'; return; }
+    if (!has) {
+      const b = String((p2 && p2.value) || '').trim();
+      if (a !== b) { msg.textContent = '两次输入不一致'; msg.className = 'pin-msg bad'; return; }
+      ok.disabled = true;
+      await adultPinSet(a);
+      await setAdultMode(false);
+      mask.remove();
+      toast('密码已保存，屏蔽已解除', 4000);
+      setStatus('内容过滤：已解除屏蔽');
+      renderHome(true);
+      return;
+    }
+    ok.disabled = true;
+    const good = await adultPinCheck(a);
+    if (!good) {
+      const l = await adultLockFail();
+      ok.disabled = false;
+      p1.value = '';
+      p1.focus();
+      msg.className = 'pin-msg bad';
+      msg.textContent = l ? ('密码不对，已锁定 ' + l + ' 秒') : '密码不对';
+      return;
+    }
+    await setAdultMode(!willUnlock);
+    mask.remove();
+    const nowOn = adultModeOn();
+    toast(nowOn ? '屏蔽已开启' : '屏蔽已解除', 4000);
+    setStatus(nowOn ? '内容过滤：已开启屏蔽' : '内容过滤：已解除屏蔽');
+    renderHome(true);
+  };
+  ok.onclick = submit;
+  [p1, p2].forEach((i) => i && i.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); }));
+}
 
 function movieCard(it, site, onClick, hint) {
   const card = el('div', 'movie');
@@ -735,13 +865,13 @@ async function loadListMore() {
   if (!added && !L.grid.children.length && adultModeOn()) {
     L.done = true;
     L.loading = false;
-    L.more.append(el('div', 'empty', '成人模式已开启，该分类的条目已被过滤（搜索框输入 6666 可关闭）'));
+    L.more.append(el('div', 'empty', '当前处于内容屏蔽状态，该分类已被过滤（搜索框输入 pin 可解除）'));
     setStatus('分类：' + L.bucket + ' / ' + L.sub + ' · 成人模式已屏蔽该类内容');
     return;
   }
   if (!added && !anyMore) {
     L.done = true;
-    L.more.append(el('div', 'empty', L.grid.children.length ? '已加载全部' : ((!fail && adultModeOn()) ? '成人模式已开启，该分类的条目已被过滤（搜索框输入 6666 可关闭）' : '这个分类没有内容' + (fail ? ('（' + fail + ' 个源失败）') : ''))));
+    L.more.append(el('div', 'empty', L.grid.children.length ? '已加载全部' : ((!fail && adultModeOn()) ? '当前处于内容屏蔽状态，该分类已被过滤（搜索框输入 pin 可解除）' : '这个分类没有内容' + (fail ? ('（' + fail + ' 个源失败）') : ''))));
   } else {
     L.more.append(el('div', 'loading', '滚动继续加载 · 已显示 ' + L.grid.children.length + ' 条'));
   }
@@ -872,26 +1002,10 @@ async function doSearch(kw, fromNav) {
   // 用户常带书名号/引号搜片名，站点不认这些符号，先剥掉再发
   kw = kw.replace(/^[《〈「『【\[（("'“]+/, '').replace(/[》〉」』】\]）)"'”]+$/, '').trim();
   if (!kw) return;
-  // 隐藏口令：8888 开启成人模式，6666 关闭。命中后不发起搜索
-  if (kw === '8888' || kw === '6666') {
-    const on = kw === '8888';
-    S.cfg.ui = S.cfg.ui || {};
-    S.cfg.ui.adultMode = on;
-    await api.saveCfg(S.cfg);
-    if (S.view !== 'code') navPush();
-    S.view = 'code';
-    const v = $('#view');
-    clear(v);
-    const box = el('div', 'code-result');
-    box.append(el('div', 'code-title', on ? '成人模式：已开启' : '成人模式：已关闭'));
-    box.append(el('div', 'code-sub', on ? '伦理片入口已隐藏，列表、搜索、详情页都会过滤成人向内容。' : '伦理片入口已显示，成人向条目不再过滤。'));
-    const btn = el('button', 'btn primary', '回首页');
-    btn.onclick = () => renderHome(true);
-    box.append(btn);
-    v.append(box);
+  // 隐藏入口：输入 pin 回车，弹出密码框（口令本身不是秘密，密码才是）
+  if (kw.toLowerCase() === 'pin') {
     $('#q').value = '';
-    setStatus(on ? '成人模式已开启' : '成人模式已关闭');
-    toast(on ? '成人模式已开启' : '成人模式已关闭');
+    openAdultPin();
     return;
   }
   if (!fromNav) navPush();
@@ -1214,7 +1328,7 @@ async function openDetail(site, it, opt) {
   }
   const d = r.item;
   if (adultBlocked(d)) {
-    view.append(el('div', 'empty', '这个条目属于成人内容，已被「成人模式」屏蔽。要查看请在搜索框输入 6666 关闭成人模式。'));
+    view.append(el('div', 'empty', '这个条目属于成人内容，已被内容屏蔽挡住。要查看请解除屏蔽：顶部搜索框输入 pin，再输入密码（密码在软件介绍里说明）。'));
     const bk = el('button', 'btn', '← 返回上一页');
     bk.onclick = () => navBack();
     view.append(bk);
