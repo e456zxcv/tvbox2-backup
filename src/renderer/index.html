@@ -6,17 +6,23 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand"><span class="logo">T</span><span>TVBox 2</span></div>
-    <input id="q" class="search" type="search" placeholder="搜索影片 / 剧集（回车聚合全部站点）" autocomplete="off" />
-    <div class="right">
-      <button id="btn-sponsor" class="btn ghost sponsor-btn" title="自愿赞助：请喝杯水，完全随意，不影响任何功能">☕ 赞助</button>
-      <button id="btn-home" class="btn ghost">首页</button>
-      <button id="btn-settings" class="btn ghost">设置</button>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="side-brand"><span class="logo">T</span><span class="bname">TVBox 2</span></div>
+      <nav class="nav" id="nav"></nav>
+      <div class="side-foot">
+        <button id="btn-sponsor" class="btn ghost sponsor-btn" title="自愿赞助：请喝杯水，完全随意，不影响任何功能">☕ 赞助</button>
+        <button id="btn-settings" class="btn ghost">设置</button>
+      </div>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <input id="q" class="search" type="search" placeholder="搜索影片 / 演员（回车聚合全部站点）" autocomplete="off" />
+      </header>
+      <main id="view" class="view"></main>
+      <footer class="statusbar"><span id="status">就绪</span></footer>
     </div>
-  </header>
-  <main id="view" class="view"></main>
-  <footer class="statusbar"><span id="status">就绪</span></footer>
+  </div>
   <div id="toast" class="toast hidden"></div>
   <script src="vendor/hls.min.js"></script>
   <script src="app.js"></script>

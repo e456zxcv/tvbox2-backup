@@ -23,7 +23,7 @@ function setStatus(s) { $('#status').textContent = s; }
 /* ---------------- 分类规则 ---------------- */
 const SKIP = /(解说|演员|明星|资讯|新闻|预告|花絮|福利|片花|榜单|未分类|专题)/;
 const BUCKETS = [
-  { name: '伦理片', re: /伦理|写真|三级|里番|成人|情色/ },
+  { name: '福利', re: /伦理|写真|三级|里番|成人|情色/ },
   { name: '电影', re: /电影|影院/ },
   { name: '电视剧', re: /电视剧|连续剧|电视|剧集|国产剧|美剧|韩剧|日剧|港剧|台剧|泰剧/ },
   { name: '动漫', re: /动漫|动画|番剧|漫画|漫剧/ },
@@ -33,7 +33,7 @@ const BUCKETS = [
   { name: '体育', re: /体育|赛事|足球|篮球|台球/ },
   { name: '少儿', re: /少儿|儿童|亲子|幼教|益智/ },
 ];
-const ORDER = ['电影', '伦理片', '电视剧', '动漫', '综艺', '纪录片', '短剧', '体育', '少儿'];
+const ORDER = ['电影', '福利', '电视剧', '动漫', '综艺', '纪录片', '短剧', '体育', '少儿'];
 const SUBS = {
   电影: [
     { name: '动作', re: /动作/ }, { name: '喜剧', re: /喜剧/ }, { name: '爱情', re: /爱情|言情/ },
@@ -41,13 +41,20 @@ const SUBS = {
     { name: '战争', re: /战争/ }, { name: '犯罪', re: /犯罪/ }, { name: '悬疑', re: /悬疑/ },
     { name: '动画', re: /动画|动漫/ }, { name: '古装', re: /古装|武侠/ },
   ],
-  伦理片: [
-    { name: '最新伦理片', re: /最新|新片/ },
-    { name: '香港', re: /^港台|香港|港产/ }, { name: '台湾', re: /台湾|臺灣/ },
-    { name: '东南亚', re: /东南亚|菲律宾|泰国|越南|新马/ },
-    { name: '欧美', re: /^西方|^欧美/ }, { name: '日韩', re: /^日本|^韩国|^日韩/ },
+  福利: [
+    { name: '最新福利', re: /最新|新片/ },
+    { name: '港台', re: /^港台|香港|港产|台湾|臺灣|澳门|澳門|三级/ },
+    { name: '日本', re: /^日本|^日韩|日本伦理/ },
+    { name: '韩国', re: /^韩国|韓國|韩国伦理/ },
+    { name: '菲律宾', re: /菲律宾|菲利兵|菲律賓|菲国/ },
+    { name: '东南亚', re: /东南亚|泰国|越南|新马|印尼|新加坡/ },
+    { name: '欧美', re: /^西方|^欧美/ },
+    { name: '1970年前', re: /^196\d|^1970/ }, { name: '1970年代', re: /^197[1-9]|^1980/ },
+    { name: '1980年代', re: /^198[1-9]|^1990/ }, { name: '1990年代', re: /^199[1-9]|^2000/ },
+    { name: '2000年代', re: /^200[1-9]|^2010$/ }, { name: '2010年代', re: /^201[1-9]|^2020$/ },
+    { name: '2020年代', re: /^202[1-9]|^2030$/ },
     { name: '写真热舞', re: /^写真|热舞|图集/ }, { name: '里番动漫', re: /^里番|成人动漫/ },
-    { name: '其他伦理', re: /伦理|三级/ },
+    { name: '其他福利', re: /伦理|三级/ },
   ],
   电视剧: [
     { name: '国产', re: /国产|大陆/ }, { name: '香港', re: /香港|港澳|港剧/ }, { name: '台湾', re: /台湾|台剧/ },
@@ -114,18 +121,32 @@ function genreOf(bucket, sub) {
   return list.find((g) => g.name === sub) || null;
 }
 
-// 伦理片按地区筛：源站只有"港台三级/西方伦理/日本伦理"这类粗分类，
+// 福利按地区筛：源站只有"港台三级/西方伦理/日本伦理"这类粗分类，
 // 更细的地区只能靠影片的 vod_area 字段自己过滤。
+// 2026-12 按 347 条实测分布重排：日韩拆开（韩 97 / 日 85）、台湾并进港台、菲律宾单列（78）
 const ETH_AREA = {
-  '香港': /香港|港/,
-  '台湾': /台湾|臺灣|台/,
-  '东南亚': /菲律宾|泰国|越南|印尼|印度尼西亚|新加坡|马来|缅甸|柬埔寨|老挝/,
+  '港台': /香港|臺灣|台湾|港台|港产|澳门|澳門/,
+  '日本': /日本/,
+  '韩国': /韩国|韓國/,
+  '菲律宾': /菲律宾|菲律賓|菲利兵|菲国/,
+  '东南亚': /泰国|泰國|越南|印尼|印度尼西亚|新加坡|马来|缅甸|柬埔寨|老挝/,
   '欧美': /美国|法国|英国|德国|意大利|西班牙|葡萄牙|荷兰|比利时|丹麦|瑞典|挪威|芬兰|瑞士|奥地利|加拿大|澳大利亚|新西兰|巴西|墨西哥|阿根廷|波兰|捷克|匈牙利|俄罗斯|西德|欧洲/,
-  '日韩': /日本|韩国|日韩/,
 };
 
-const LATEST_ETH = '最新伦理片';
-const ETH_TYPE_RE = /伦理|三级|情色|成人|艳情|写真/;
+// 福利再按年代筛。一段 = 前一个十年+1 到本十年（「2000年代」= 2001–2010），跟用户口径一致。
+// 站里 vod_year 有一半是空的，所以只做年代段，别切到单年
+const ETH_ERA = {
+  '1970年前': { max: 1970 },
+  '1970年代': { min: 1971, max: 1980 },
+  '1980年代': { min: 1981, max: 1990 },
+  '1990年代': { min: 1991, max: 2000 },
+  '2000年代': { min: 2001, max: 2010 },
+  '2010年代': { min: 2011, max: 2020 },
+  '2020年代': { min: 2021, max: 2030 },
+};
+
+const LATEST_ETH = '最新福利';
+const ETH_TYPE_RE = /伦理|三级|情色|成人|艳情/;
 const MOVIE_TYPE_RE = /电影|片/;
 const NOT_MOVIE_RE = /剧|综艺|漫剧|短剧|纪录|记录|解说|体育|少儿|写真|里番|动画|动漫|成人|伦理|三级/;
 function isMovieType(tn) {
@@ -295,53 +316,331 @@ function navBack() {
   }
 }
 
+/* ---------------- 顶栏分类导航 ---------------- */
+function buildNav(active) {
+  const nav = $('#nav');
+  if (!nav) return;
+  clear(nav);
+  const act = active || null;
+  const add = (label, bucket) => {
+    const a = el('div', 'nav-item' + ((bucket || null) === act ? ' active' : ''), label);
+    a.onclick = () => {
+      if (!S.cfg) return;
+      if (!bucket) { if (S.view === 'home') { const v = $('#view'); if (v) v.scrollTop = 0; } else renderHome(); }
+      else if (!S.cats) toast('分类还在同步，稍等一下');
+      else renderBucket(bucket, '全部');
+    };
+    nav.append(a);
+  };
+  add('首页', null);
+  for (const name of ORDER) {
+    if (bucketHidden(name)) continue;
+    if (S.cats && !S.cats.get(name)) continue;
+    add(name, name);
+  }
+}
+
+/* ---------------- 首页（hero + 横向行） ---------------- */
+let HOME_CACHE = null;      // { ts, items:[{it,site}] }
+let HERO_IDX = 0;
+
+async function homeItems(force) {
+  if (!force && HOME_CACHE && Date.now() - HOME_CACHE.ts < 5 * 60 * 1000) return HOME_CACHE.items;
+  const sites = enabledSites();
+  const res = await Promise.all(sites.map(async (s) => ({ s, r: await api.page({ api: s.api, page: 1 }) })));
+  const items = [];
+  const seen = new Set();
+  for (const { s, r } of res) {
+    if (!r.ok) continue;
+    for (const it of (r.items || []).slice(0, 14)) {
+      if (adultBlocked(it)) continue;
+      const k = s.key + '|' + it.id;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      items.push({ it, site: s });
+    }
+  }
+  HOME_CACHE = { ts: Date.now(), items };
+  return items;
+}
+
+function heroPick(items) {
+  const good = items.filter((x) => x.it.pic && x.it.name);
+  if (!good.length) return null;
+  // 优先电影/剧集，其次动漫；封面选竖版海报好看的
+  const tier1 = good.filter((x) => ['电影', '电视剧'].includes(bucketOf(x.it.typeName)));
+  const tier2 = good.filter((x) => bucketOf(x.it.typeName) === '动漫');
+  const pool = tier1.length ? tier1 : (tier2.length ? tier2 : good);
+  HERO_IDX = (HERO_IDX + 1) % pool.length;
+  return pool[HERO_IDX];
+}
+
+function fillHero(hero, items) {
+  clear(hero);
+  const pick = heroPick(items);
+  if (!pick) { hero.append(el('div', 'hero-empty', '暂时没有取到推荐内容，检查一下站点接口')); return; }
+  const { it, site } = pick;
+  const bg = el('div', 'hero-bg');
+  if (it.pic) bg.style.backgroundImage = 'url("' + String(it.pic).replace(/"/g, '') + '")';
+  hero.append(bg);
+  hero.append(el('div', 'hero-veil'));
+
+  const box = el('div', 'hero-box');
+  box.append(el('div', 'hero-kicker', '今日推荐'));
+  box.append(el('div', 'hero-title', it.name || ''));
+  const bits = [];
+  if (it.year) bits.push(String(it.year));
+  if (it.typeName) bits.push(it.typeName);
+  if (it.remarks) bits.push(String(it.remarks));
+  bits.push('来源 · ' + (site.name || site.key));
+  box.append(el('div', 'hero-meta', bits.join('  ·  ')));
+
+  const btns = el('div', 'hero-btns');
+  const play = el('button', 'hero-btn primary', '▶  播放');
+  play.onclick = () => openDetail(site, it);
+  const info = el('button', 'hero-btn', '详情');
+  info.onclick = async () => {
+    await openDetail(site, it);
+    const dc = $('#view .d-content');
+    if (dc) dc.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  };
+  btns.append(play, info);
+  box.append(btns);
+
+  const fav = el('button', 'hero-btn fav');
+  const paintFav = () => {
+    const on = favHas(site.key, it.id);
+    fav.classList.toggle('on', on);
+    fav.textContent = on ? '★ 已收藏' : '☆ 收藏';
+  };
+  fav.onclick = () => { favToggle(site, it); paintFav(); };
+  paintFav();
+  btns.append(fav);
+
+  hero.append(box);
+
+  // 右侧预览小卡：同一部片的竖版海报，做点缀
+  if (it.pic) {
+    const poster = el('div', 'hero-poster');
+    const im = el('img');
+    im.src = it.pic;
+    poster.append(im);
+    poster.onclick = () => openDetail(site, it);
+    hero.append(poster);
+  }
+}
+
+/* 横向滚轮 → 横滑，鼠标用户也能滚到头 */
+function hwheel(box) {
+  box.addEventListener('wheel', (e) => {
+    if (!e.deltaY || e.shiftKey) return;
+    const max = box.scrollWidth - box.clientWidth;
+    if (max <= 0) return;
+    const next = box.scrollLeft + e.deltaY;
+    if (next < 0 || next > max) return;
+    box.scrollLeft = next;
+    e.preventDefault();
+  }, { passive: false });
+}
+
+function homeRow(inner, title, moreText, onMore, items, buildCard) {
+  if (!items.length) return null;
+  const row = el('div', 'row');
+  const head = el('div', 'row-head');
+  head.append(el('div', 'row-title', title));
+  if (onMore) {
+    const m = el('div', 'row-more', (moreText || '查看全部') + ' ›');
+    m.onclick = onMore;
+    head.append(m);
+  }
+  row.append(head);
+  const hr = el('div', 'hrow');
+  for (const x of items) hr.append(buildCard(x));
+  row.append(hr);
+  inner.append(row);
+  hwheel(hr);
+  return hr;
+}
+
+function resumeList() {
+  const m = posAll();
+  return Object.keys(m)
+    .filter((k) => m[k] && m[k].t > 5)
+    // 早期版本没存片名，只剩单字的脏记录，直接丢掉
+    .filter((k) => String(m[k].name || '').trim().length >= 2)
+    .sort((a, b) => (m[b].ts || 0) - (m[a].ts || 0))
+    .slice(0, 12)
+    .map((k) => {
+      const i = k.indexOf('|');
+      return { key: k, siteKey: i > 0 ? k.slice(0, i) : k, id: i > 0 ? k.slice(i + 1) : '', rec: m[k] };
+    });
+}
+
+function resumeCard(x) {
+  const card = el('div', 'movie rc');
+  const th = el('div', 'thumb');
+  if (x.rec.pic) {
+    const im = el('img');
+    im.src = x.rec.pic;
+    im.loading = 'lazy';
+    im.onload = () => shrinkThumb(im);
+    th.append(im);
+  } else {
+    th.style.background = 'linear-gradient(150deg, #2b3040, #171a22)';
+  }
+  const name = el('div', 'rc-title', x.rec.name || '未知影片');
+  th.append(name);
+  const dur = x.rec.dur || 0, t = x.rec.t || 0;
+  const pct = dur > 0 ? Math.min(99, Math.max(2, Math.round(t / dur * 100))) : 8;
+  const bar = el('div', 'pbar');
+  const fill = el('div', 'pfill');
+  fill.style.width = pct + '%';
+  bar.append(fill);
+  th.append(bar);
+  card.append(th);
+  const left = dur > 0 ? Math.max(1, Math.round((dur - t) / 60)) : 0;
+  const tail = left ? ('剩余 ' + left + ' 分钟') : ('看到 ' + fmtTime(t));
+  card.append(el('div', 'meta', (x.rec.epName ? x.rec.epName + ' · ' : '') + tail));
+  card.onclick = () => {
+    const s = siteByKey(x.siteKey);
+    if (!s) { toast('这部片所在的源已经被关掉了'); return; }
+    openDetail(s, { id: x.id });
+  };
+  return card;
+}
+
+function favCard(x) {
+  const s = siteByKey(x.siteKey) || { key: x.siteKey, name: x.siteName || x.siteKey };
+  return movieCard({ id: x.vodId, name: x.name, pic: x.pic, year: x.year, typeName: x.typeName }, s, () => openDetail(s, { id: x.vodId }));
+}
+
+/* 按分类补充首页某一行的条目：每家站点最多取 2 个分类，空结果跳过 */
+async function supplementBucket(name, list, seenAll, want) {
+  const tg = listTargets(name, '全部');
+  const perSite = new Map();
+  const picks = [];
+  for (const t of tg) {
+    const n = perSite.get(t.site.key) || 0;
+    if (n >= 2) continue;
+    perSite.set(t.site.key, n + 1);
+    picks.push(t);
+    if (picks.length >= 14) break;
+  }
+  for (let i = 0; i < picks.length && list.length < want; i += 4) {
+    const batch = picks.slice(i, i + 4);
+    const res = await Promise.all(batch.map(async (t) => ({ t, r: await api.page({ api: t.site.api, typeId: t.typeId, page: 1 }) })));
+    for (const { t, r } of res) {
+      if (!r.ok) continue;
+      for (const it of (r.items || [])) {
+        if (list.length >= want) break;
+        if (adultBlocked(it)) continue;
+        const k = t.site.key + '|' + it.id;
+        if (seenAll.has(k)) continue;
+        seenAll.add(k);
+        list.push({ it, site: t.site });
+      }
+    }
+  }
+  return list;
+}
+
+async function renderHomeRows(inner) {
+  // 继续观看
+  const rs = resumeList();
+  if (rs.length) homeRow(inner, '继续观看', '', null, rs, resumeCard);
+
+  // 我的收藏
+  const favs = favAll();
+  if (favs.length) {
+    homeRow(inner, '我的收藏', null, null, favs.slice(0, 12), favCard);
+  }
+
+  const items = await homeItems(false);
+  if (!items.length) {
+    inner.append(el('div', 'empty', '没有取到内容，可能是接口异常。到「设置 → 站点」看看接口状态。'));
+    return;
+  }
+  const byBucket = new Map();
+  const seenAll = new Set(items.map((x) => x.site.key + '|' + x.it.id));
+  for (const x of items) {
+    let b = bucketOf(x.it.typeName);
+    // 源站给的多是「动作片/喜剧片」这种叶分类，认不出大类时按电影兜底
+    if (!b && isMovieType(x.it.typeName)) b = '电影';
+    if (!b) continue;
+    if (!byBucket.has(b)) byBucket.set(b, []);
+    byBucket.get(b).push(x);
+  }
+
+  // 先把已有的行画出来，缺条目的分类后台补，补完只重画那一行
+  const rowMap = new Map();
+  const paintRow = (name) => {
+    const list = (byBucket.get(name) || []).slice(0, 14);
+    if (!list.length) return;
+    const title = name === '电视剧' ? '热播剧集' : (name === '动漫' ? '热门动漫' : name);
+    const row = el('div', 'row');
+    const head = el('div', 'row-head');
+    head.append(el('div', 'row-title', title));
+    const more = el('div', 'row-more', '查看全部 ›');
+    more.onclick = () => (S.cats ? renderBucket(name, '全部') : toast('分类还在同步'));
+    head.append(more);
+    row.append(head);
+    const hr = el('div', 'hrow');
+    for (const x of list) hr.append(movieCard(x.it, x.site, () => openDetail(x.site, x.it)));
+    row.append(hr);
+    hwheel(hr);
+    const old = rowMap.get(name);
+    if (old) inner.replaceChild(row, old.row);
+    else inner.append(row);
+    rowMap.set(name, { row });
+  };
+  const paintAll = () => {
+    for (const name of ORDER) {
+      if (bucketHidden(name)) continue;
+      if (name === '福利') continue;   // 成人向内容只从顶栏分类进，首页不放行
+      paintRow(name);
+    }
+    // 补出来的行要插回 ORDER 位置：按顺序 append 一遍即可
+    for (const name of ORDER) {
+      const r = rowMap.get(name);
+      if (r) inner.append(r.row);
+    }
+  };
+  paintAll();
+
+  // 首页流以「最新上架」为主，电影/纪录片这类常常不够一屏，按分类补一轮
+  let supplemented = false;
+  for (const name of ['电影', '纪录片', '动漫']) {
+    const list = byBucket.get(name) || [];
+    if (list.length >= 12) continue;
+    if (!S.cats || !S.cats.get(name)) continue;
+    if (!byBucket.has(name)) byBucket.set(name, []);
+    await supplementBucket(name, byBucket.get(name), seenAll, 14);
+    supplemented = true;
+  }
+  if (supplemented) paintAll();
+}
+
 function renderHome(fromNav) {
   S.view = 'home';
   if (!fromNav) S.nav = [];
   S.curBucket = null; S.curSub = null; S.curKw = null;
   const view = $('#view');
   clear(view);
+  view.onscroll = null;
+  view.classList.add('home-view');
+  buildNav(null);
   setStatus('分类就绪：' + ((S.cfg && S.cfg.sites) ? S.cfg.sites.filter((s) => s.enabled !== false).length : 0) + ' 个站点');
 
-  const favHead = el('div', 'section-title', '我的收藏');
-  favHead.append(el('span', 'hint', '在详情页点「☆ 收藏」就会出现在这里'));
-  view.append(favHead);
-  const favGrid = el('div', 'grid');
-  favGrid.id = 'fav-grid';
-  view.append(favGrid);
-  renderFavGrid(favGrid);
+  const hero = el('div', 'hero');
+  hero.id = 'hero';
+  hero.append(el('div', 'hero-empty', '正在挑选今日推荐…'));
+  view.append(hero);
 
-  const head = el('div', 'section-title', '分类浏览');
-  head.append(el('span', 'hint', '按类型进入，聚合全部启用站点'));
-  view.append(head);
+  const inner = el('div', 'home-inner');
+  view.append(inner);
 
-  const cards = el('div', 'cards');
-  if (!S.cats) {
-    cards.append(el('div', 'loading', '分类加载中…'));
-  } else {
-    for (const name of ORDER) {
-      if (bucketHidden(name)) continue;
-      const b = S.cats.get(name);
-      if (!b) continue;
-      const card = el('div', 'cat-card');
-      card.append(el('div', 'n', name));
-      card.append(el('div', 'm', catMetaText(name, b)));
-      card.onclick = () => renderBucket(name, '全部');
-      cards.append(card);
-    }
-    if (!cards.children.length) cards.append(el('div', 'empty', '还没有可用的分类，去「站点设置」检查接口'));
-  }
-  view.append(cards);
-
-  const t2 = el('div', 'section-title', '最近更新');
-  t2.append(el('span', 'hint', '各站点首页第一页'));
-  view.append(t2);
-  const grid = el('div', 'grid');
-  grid.id = 'latest-grid';
-  view.append(grid);
-  grid.append(el('div', 'loading', '加载中…'));
-
-  loadLatest(grid);
+  renderHomeRows(inner);
+  homeItems(false).then((items) => { if (S.view === 'home' && $('#hero')) fillHero($('#hero'), items); });
 }
 
 function renderFavGrid(grid) {
@@ -401,8 +700,8 @@ function adultBlocked(it) {
   if (adultType(it.typeName)) return true;
   return ADULT_NAME_RE.test(String(it.name || ''));
 }
-// 成人模式开启时，整个「伦理片」大类连同入口一并隐藏
-function bucketHidden(name) { return adultModeOn() && name === '伦理片'; }
+// 成人模式开启时，整个「福利」大类连同入口一并隐藏
+function bucketHidden(name) { return adultModeOn() && name === '福利'; }
 
 /* ---- 成人模式密码：本机设、本机校验，config 里只存哈希 ---- */
 function adultPinSaved() {
@@ -533,16 +832,62 @@ function openAdultPin() {
   [p1, p2].forEach((i) => i && i.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); }));
 }
 
+/* 封面懒加载：只给视口附近 500px 内的卡片塞 src，其余先挂 data-src，滚到跟前再加载。
+   原生 loading=lazy 在快网下预载距离很大（能到一千多像素外），写真区几百万像素的原图
+   一解码就是一帧卡顿，所以自己控制这个距离。 */
+let _thumbIO = null;
+function thumbIO() {
+  if (_thumbIO) return _thumbIO;
+  const root = document.getElementById('view');
+  if (!('IntersectionObserver' in window) || !root) return null;
+  _thumbIO = new IntersectionObserver((es) => {
+    for (const e of es) {
+      if (!e.isIntersecting) continue;
+      const img = e.target;
+      _thumbIO.unobserve(img);
+      const src = img.dataset.src;
+      if (src) { delete img.dataset.src; img.src = src; }
+    }
+  }, { root: root, rootMargin: '500px 0px', threshold: 0 });
+  return _thumbIO;
+}
+function observeThumb(img) {
+  const io = thumbIO();
+  if (io) io.observe(img);
+  else { img.src = img.dataset.src; delete img.dataset.src; }
+}
+
+// 关键一步：卡片只有 158px 宽，源站却常给 1500×2100 的原图，一次性全解码后
+// 滚动每帧都要重采样，越滚越卡。这里在图片加载完后先缩成缩略图，再用 canvas 顶掉 img，
+// 之后滚动就只是画一张 264×380 的小图。失败就保持原图，不影响显示。
+async function shrinkThumb(img) {
+  try {
+    if (!img.naturalWidth || img.naturalWidth < 400) return;   // 本来就是小图，没必要换
+    const W = 264, H = 380;
+    const bmp = await createImageBitmap(img, { resizeWidth: W, resizeHeight: H, resizeQuality: 'low' });
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H; cv.className = 'thumbcv';
+    cv.getContext('2d').drawImage(bmp, 0, 0);
+    if (bmp.close) bmp.close();
+    if (img.parentNode) img.replaceWith(cv);
+  } catch (e) { /* 交给原图 */ }
+}
+
 function movieCard(it, site, onClick, hint) {
   const card = el('div', 'movie');
   const thumb = el('div', 'thumb');
   if (it.pic) {
     const img = el('img');
-    img.loading = 'eager';
+    // 原生 lazy 在快网下会预载出一千多像素，写真区几百万像素的原图一解码就卡一帧；
+    // 这里改成自己用 IntersectionObserver 只喂视口附近 500px 内的图
+    img.loading = 'lazy';           // 兜底：万一 observer 没生效
+    img.decoding = 'async';
     img.referrerPolicy = 'no-referrer';
-    img.src = it.pic;
+    img.dataset.src = it.pic;
+    img.onload = () => { shrinkThumb(img); };
     img.onerror = () => { img.remove(); thumb.append(el('div', 'ph', '🎬')); };
     thumb.append(img);
+    observeThumb(img);
   } else thumb.append(el('div', 'ph', '🎬'));
   if (it.remarks) thumb.append(el('div', 'tag', it.remarks));
   if (hint) thumb.append(el('div', 'tag tag-hit', hint));
@@ -575,12 +920,6 @@ function subListFor(bucket) {
   const genre = (GENRE[bucket] || []).map((x) => x.name);
   // 类型细分排在最前，重名时以它为准（它比站点分类覆盖更全）
   const names = [...new Set([...genre, ...ruleOrder, ...b.subs.keys(), ...forced])];
-  if (bucket === '伦理片') {
-    // 伦理片再加一层"按来源站点"的细分
-    const siteKeys = [];
-    for (const [, m] of b.subs) for (const k of m.keys()) if (!siteKeys.includes(k)) siteKeys.push(k);
-    return names.concat(siteKeys.map((k) => '@site:' + k));
-  }
   return names;
 }
 
@@ -594,6 +933,8 @@ function renderBucket(bucket, sub, fromNav) {
   if (!b) return;
   const view = $('#view');
   clear(view);
+  view.classList.remove('home-view');
+  buildNav(bucket);
 
   // 顶部返回
   const topBar = el('div', 'top-bar');
@@ -601,20 +942,6 @@ function renderBucket(bucket, sub, fromNav) {
   backBtnTop.onclick = () => navBack();
   topBar.append(backBtnTop, el('span', 'hint', '回到上一页而不是首页'));
   view.append(topBar);
-
-  // 大类卡片行（可返回切换）
-  const cards = el('div', 'cards');
-  for (const name of ORDER) {
-    if (bucketHidden(name)) continue;
-    const bb = S.cats.get(name);
-    if (!bb) continue;
-    const card = el('div', 'cat-card' + (name === bucket ? ' active' : ''));
-    card.append(el('div', 'n', name));
-    card.append(el('div', 'm', catMetaText(name, bb)));
-    card.onclick = () => renderBucket(name, '全部');
-    cards.append(card);
-  }
-  view.append(cards);
 
   const chips = el('div', 'chips');
   const allChip = el('div', 'chip' + (sub === '全部' ? ' active' : ''), '全部');
@@ -626,7 +953,7 @@ function renderBucket(bucket, sub, fromNav) {
     const siteObj = isSite ? siteByKey(siteKey) : null;
     const chip = el('div', 'chip' + (sub === name ? ' active' : ''), isSite ? ('来源·' + (siteObj ? siteObj.name : siteKey)) : name);
     const m = isSite ? null : b.subs.get(name);
-    if (m && !(bucket === '伦理片' && ETH_AREA[name]) && !genreOf(bucket, name)) chip.append(el('span', 'c', String(m.size)));
+    if (m && !(bucket === '福利' && (ETH_AREA[name] || ETH_ERA[name])) && !genreOf(bucket, name)) chip.append(el('span', 'c', String(m.size)));
     chip.onclick = () => renderBucket(bucket, name);
     chips.append(chip);
   }
@@ -651,11 +978,16 @@ function renderBucket(bucket, sub, fromNav) {
     return;
   }
 
-  if (bucket === '伦理片' && sub === LATEST_ETH) {
-    view.append(el('div', 'hint-line', '只收今年发行、且近 3 个月（92 天内）上架的伦理片，按日期从新到旧排。这些站绝大多数不填「发行日期」字段，所以只能拿「年份 + 上架时间」凑：老片重新上架不会混进来，但个别站填的上架日不等于上映日。'));
+  if (bucket === '福利' && sub === LATEST_ETH) {
+    view.append(el('div', 'hint-line', '只收今年发行、且近 3 个月（92 天内）上架的福利，按日期从新到旧排。这些站绝大多数不填「发行日期」字段，所以只能拿「年份 + 上架时间」凑：老片重新上架不会混进来，但个别站填的上架日不等于上映日。'));
   }
-  if (bucket === '伦理片' && ETH_AREA[sub]) {
-    view.append(el('div', 'hint-line', '按影片的「地区」字段筛选：汇总各站真人伦理片后只留地区属于「' + sub + '」的。源站没有这么细的分类，切换后要翻几页才凑齐，第一次会慢一点。'));
+  if (bucket === '福利' && ETH_AREA[sub]) {
+    view.append(el('div', 'hint-line', '按影片的「地区」字段筛选：汇总各站真人福利后只留地区属于「' + sub + '」的。源站没有这么细的分类，切换后要翻几页才凑齐，第一次会慢一点。'));
+  }
+  if (bucket === '福利' && ETH_ERA[sub]) {
+    const e = ETH_ERA[sub];
+    const span = e.min ? (e.min + '–' + e.max + ' 年') : ('1970 年及更早');
+    view.append(el('div', 'hint-line', '按影片的「年份」字段筛：只留 ' + span + ' 发行的条目（「2000年代」= 2001–2010，依此类推）。源站约有半数福利不填年份，这些会被跳过，所以条目会明显少于总数。'));
   }
   const gNow = genreOf(bucket, sub);
   if (gNow) {
@@ -676,8 +1008,8 @@ function renderBucket(bucket, sub, fromNav) {
 function listTargets(bucket, sub) {
   const b = S.cats.get(bucket);
   const out = [];
-  // 「最新伦理片」：扫各站真人伦理分类的最新几页，再按发行/上架时间筛近 3 个月
-  if (bucket === '伦理片' && sub === LATEST_ETH) {
+  // 「最新福利」：扫各站真人伦理分类的最新几页，再按发行/上架时间筛近 3 个月
+  if (bucket === '福利' && sub === LATEST_ETH) {
     const perSite = new Map();
     for (const [sn, m] of b.subs) {
       if (!sn || /写真|热舞|里番|动漫|无码|無码/.test(sn)) continue;
@@ -695,14 +1027,26 @@ function listTargets(bucket, sub) {
     }
     return out;
   }
-  // 伦理片的地区子类：把各站的真人伦理分类全扫一遍，再按 vod_area 过滤
-  if (bucket === '伦理片' && ETH_AREA[sub]) {
+  // 福利的地区子类：把各站的真人伦理分类全扫一遍，再按 vod_area 过滤
+  if (bucket === '福利' && ETH_AREA[sub]) {
     for (const [sn, m] of b.subs) {
       if (!sn || /写真|热舞|里番|动漫|无码|無码/.test(sn)) continue;
       for (const [siteKey, tids] of m) {
         const site = siteByKey(siteKey);
         if (!site || !site.enabled) continue;
         for (const tid of tids) out.push({ site, typeId: tid, areaRe: ETH_AREA[sub] });
+      }
+    }
+    return out;
+  }
+  // 福利的年代子类：同样把真人伦理分类全扫一遍，再按 vod_year 过滤
+  if (bucket === '福利' && ETH_ERA[sub]) {
+    for (const [sn, m] of b.subs) {
+      if (!sn || /写真|热舞|里番|动漫|无码|無码/.test(sn)) continue;
+      for (const [siteKey, tids] of m) {
+        const site = siteByKey(siteKey);
+        if (!site || !site.enabled) continue;
+        for (const tid of tids) out.push({ site, typeId: tid, era: ETH_ERA[sub] });
       }
     }
     return out;
@@ -765,7 +1109,7 @@ async function loadListMore() {
     return;
   }
   L.more.textContent = '';
-  L.more.append(spinner(), document.createTextNode(isLatest ? ' 正在对比各站最新上架的伦理片…' : (' 加载第 ' + pStart + ' 页…')));
+  L.more.append(spinner(), document.createTextNode(isLatest ? ' 正在对比各站最新上架的福利…' : (' 加载第 ' + pStart + ' 页…')));
 
   const results = await Promise.all(targets.map(async (t) => {
     if (t.latest) {
@@ -783,12 +1127,21 @@ async function loadListMore() {
   const CUT = Date.now() - 92 * 86400000;   // 近 3 个月（92 天）
   const cutStr = new Date(CUT).toISOString().slice(0, 10);
   const pool = [];
+  const batch = [];   // 先攒着，最后一并进 DOM，避免几十次重排
+  // 滚动列表有上限：翻太多页后图片解码占内存，越滚越卡
+  const CAP = 300;
   let added = 0;
   for (const { t, r } of results) {
     if (!r.ok) continue;
     for (const it of (r.items || [])) {
       if (adultBlocked(it)) continue;
       if (t.areaRe && !t.areaRe.test(String(it.area || ''))) continue;
+      if (t.era) {
+        const y = parseInt(String(it.year || '').replace(/\D/g, ''), 10);
+        if (!y) continue;                                        // 没年份的宁可漏，不要乱塞
+        if (t.era.min && y < t.era.min) continue;
+        if (t.era.max && y > t.era.max) continue;
+      }
       if (t.genreRe) {
         const all = String(it.typeName || '') + ' ' + String(it.klass || '') + ' ' + String(it.name || '');
         if (!t.genreRe.test(all)) continue;
@@ -814,16 +1167,16 @@ async function loadListMore() {
       const key = t.site.key + ':' + it.id;
       if (L.seen.has(key)) continue;
       L.seen.add(key);
-      if (L.bucket === '伦理片' || genreOf(L.bucket, L.sub)) {   // 筛选类会跨站重复，按片名去重
+      if (L.bucket === '福利' || genreOf(L.bucket, L.sub)) {   // 筛选类会跨站重复，按片名去重
         const nm = (it.name || '').replace(/\s+/g, '');
         if (L.seenName.has(nm)) continue;
         L.seenName.add(nm);
       }
-      L.grid.append(movieCard(it, t.site, () => openDetail(t.site, it)));
+      if (L.grid.children.length + batch.length < CAP) batch.push(movieCard(it, t.site, () => openDetail(t.site, it)));
       added += 1;
     }
   }
-  // 最新伦理片：把这一轮各站的结果合并，按日期（发行日或上架日）从新到旧排
+  // 最新福利：把这一轮各站的结果合并，按日期（发行日或上架日）从新到旧排
   if (pool.length) {
     pool.sort((a, b) => (b.ord > a.ord ? 1 : (b.ord < a.ord ? -1 : 0)));
     for (const x of pool) {
@@ -833,11 +1186,12 @@ async function loadListMore() {
       const nm = (x.it.name || '').replace(/\s+/g, '');
       if (L.seenName.has(nm)) continue;
       L.seenName.add(nm);
-      L.grid.append(movieCard(x.it, x.site, () => openDetail(x.site, x.it)));
+      if (L.grid.children.length + batch.length < CAP) batch.push(movieCard(x.it, x.site, () => openDetail(x.site, x.it)));
       added += 1;
     }
   }
   // 是否还有下一页：所有成功站点中任一 page < pagecount
+  if (batch.length) { L.grid.append(...batch); batch.length = 0; }
   const anyMore = results.some(({ r }) => r.ok && (r.page || 1) < (r.pagecount || 1));
   const fail = results.filter(({ r }) => !r.ok).length;
 
@@ -846,16 +1200,16 @@ async function loadListMore() {
     L.rounds = (L.rounds || 0) + 1;
     if (!anyMore || L.rounds >= 4) L.done = true;
     if (!added && !L.grid.children.length) {
-      L.more.append(el('div', 'empty', '近三个月没有符合条件的伦理片'));
+      L.more.append(el('div', 'empty', '近三个月没有符合条件的福利'));
     } else {
       L.more.append(el('div', 'loading', (L.done ? '已显示全部 · ' : '滚动继续加载 · ') + '共 ' + L.grid.children.length + ' 部'));
     }
     L.loading = false;
-    setStatus('分类：伦理片 / 最新伦理片 · 已显示 ' + L.grid.children.length + ' 部');
+    setStatus('分类：福利 / 最新福利 · 已显示 ' + L.grid.children.length + ' 部');
     return;
   }
   // 地区/类型筛选会把大部分条目筛掉，一页常常没几条；自动再翻几轮补上
-  if (added < 6 && anyMore && L.grid.children.length < 16 && (L.auto || 0) < 3 && (ETH_AREA[L.sub] || genreOf(L.bucket, L.sub))) {
+  if (added < 6 && anyMore && L.grid.children.length < 16 && (L.auto || 0) < 3 && (ETH_AREA[L.sub] || ETH_ERA[L.sub] || genreOf(L.bucket, L.sub))) {
     L.auto = (L.auto || 0) + 1;
     L.loading = false;
     L.more.append(el('div', 'loading', '正在往后翻页补足条目…'));
@@ -877,6 +1231,12 @@ async function loadListMore() {
   }
   L.loading = false;
   if (anyMore) L.done = false;
+  if (L.grid.children.length >= CAP) {
+    // 到上限就收手，否则滚动会一直往后翻页，越滚越卡
+    L.done = true;
+    L.more.textContent = '';
+    L.more.append(el('div', 'loading', '已显示 ' + CAP + ' 条，换子分类或重新进入可以继续看'));
+  }
   const subLabel = L.sub.startsWith('@site:') ? ('来源·' + ((siteByKey(L.sub.slice(6)) || {}).name || L.sub.slice(6))) : L.sub;
   setStatus('分类：' + L.bucket + ' / ' + subLabel + ' · 已显示 ' + L.grid.children.length + ' 条');
 }
@@ -888,12 +1248,19 @@ function spinner() {
 
 function attachScroll() {
   const view = $('#view');
+  // 滚动事件一帧可能来十几次，用 rAF 压到每帧最多判断一次，避免把主线程抢光
+  let ticking = false;
   view.onscroll = () => {
-    if (view.scrollTop + view.clientHeight >= view.scrollHeight - 400) {
-      if (S.view === 'bucket' && S.list) loadListMore();
-      if (S.view === 'bucket' && S.kw) loadKwMore();
-      if (S.view === 'search' && S.search) loadSearchMore();
-    }
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => {
+      ticking = false;
+      if (view.scrollTop + view.clientHeight >= view.scrollHeight - 400) {
+        if (S.view === 'bucket' && S.list) loadListMore();
+        if (S.view === 'bucket' && S.kw) loadKwMore();
+        if (S.view === 'search' && S.search) loadSearchMore();
+      }
+    });
   };
 }
 
@@ -1015,6 +1382,8 @@ async function doSearch(kw, fromNav) {
   S.search = { kw, page: 0, loading: false, done: false, seen: new Set() };
   const view = $('#view');
   clear(view);
+  view.classList.remove('home-view');
+  buildNav(null);
   const topBar = el('div', 'top-bar');
   const backBtnTop = el('button', 'btn ghost back-sm', '← 返回');
   backBtnTop.onclick = () => navBack();
@@ -1303,6 +1672,7 @@ function saveProgress() {
     t: Math.round(t), dur: isFinite(dur) ? Math.round(dur) : 0,
     epIdx: S.cur.epIdx || 0, epName: S.cur.epName || '', name: S.cur.name || '',
     lineIdx: S.cur.lineIdx || 0, ts: Date.now(),
+    pic: S.cur.pic || '', siteKey: (S.cur.key || '').split('|')[0],
   });
 }
 
@@ -1315,6 +1685,7 @@ async function openDetail(site, it, opt) {
   const view = $('#view');
   clear(view);
   view.onscroll = null;
+  view.classList.remove('home-view');
   view.append(el('div', 'loading', '正在读取详情…'));
 
   const r = await api.detail(site.api, it.id);
@@ -1443,7 +1814,7 @@ async function openDetail(site, it, opt) {
     if (lineIdx != null) curLine = lineIdx;
     return startPlay(video, url, {
       key: pkey, epIdx: idx, epName: (ep && ep.name) || '', name: d.name || '',
-      lineIdx: lineIdx || 0, resumeT: resumeT || 0,
+      lineIdx: lineIdx || 0, resumeT: resumeT || 0, pic: d.pic || '',
     });
   };
 
@@ -1852,6 +2223,8 @@ function renderSettings(fromNav) {
   const view = $('#view');
   clear(view);
   view.onscroll = null;
+  view.classList.remove('home-view');
+  buildNav(null);
   const topBar = el('div', 'top-bar');
   const backBtnTop = el('button', 'btn ghost back-sm', '← 返回');
   backBtnTop.onclick = () => navBack();
@@ -2158,7 +2531,7 @@ if (window.api && api.onActorProgress) {
     if (p.finished) toast(actorProgText(p), 4000);
   });
 }
-$('#btn-home').onclick = () => { if (S.cfg) renderHome(); };
+if ($('#btn-home')) $('#btn-home').onclick = () => { if (S.cfg) renderHome(); };
 $('#btn-settings').onclick = () => { if (S.cfg) renderSettings(); };
 $('#btn-sponsor').onclick = () => openSponsor();
 $('#q').addEventListener('keydown', (e) => {
