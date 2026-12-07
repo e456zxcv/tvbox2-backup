@@ -342,6 +342,13 @@ function renderHome(fromNav) {
   grid.append(el('div', 'loading', '加载中…'));
 
   loadLatest(grid);
+
+  // 首页底部的赞助入口：一行小字，不打断浏览
+  const foot = el('div', 'home-foot');
+  const sp = el('button', 'sponsor-link', '☕ 自愿赞助');
+  sp.onclick = () => openSponsor();
+  foot.append(sp, el('span', 'foot-note', '这软件不收费、无广告、无会员，请喝杯水完全随意，不影响任何功能'));
+  view.append(foot);
 }
 
 function renderFavGrid(grid) {
