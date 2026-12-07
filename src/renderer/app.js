@@ -1975,6 +1975,51 @@ function renderSettings(fromNav) {
     if (!r.ok) { pkState.textContent = '整包更新失败：' + r.error; pkApplyBtn.disabled = false; return; }
     pkState.textContent = '已下载 v' + r.version + '，程序即将退出并替换文件…';
   };
+
+  // ---- 自愿赞助（不接任何支付接口，只是摆两张收款码） ----
+  view.append(el('div', 'section-title', '自愿赞助'));
+  view.append(el('div', 'loading', '这软件是自己写着用的，不收费、不挂广告、也没有会员。想请喝杯水就扫下面任意一张码，金额随意；不扫完全不影响任何功能，也不会有任何提示或限制。'));
+  const sponsorBtn = el('button', 'btn ghost', '打开收款码');
+  sponsorBtn.style.marginTop = '10px';
+  sponsorBtn.onclick = () => openSponsor();
+  view.append(sponsorBtn);
+}
+
+// 赞助弹层：两张码并排，点遮罩或按 Esc 关闭
+function openSponsor() {
+  const mask = el('div', 'mask');
+  const box = el('div', 'modal');
+  const head = el('div', 'modal-head');
+  head.append(el('div', 'modal-title', '自愿赞助'));
+  const close = el('button', 'btn ghost modal-x', '关闭');
+  close.onclick = () => mask.remove();
+  head.append(close);
+  box.append(head);
+  box.append(el('div', 'modal-note', '两张码二选一即可。这是收款码，不是付款请求——不给也照常用。'));
+
+  const grid = el('div', 'qr-grid');
+  const items = [
+    { src: 'assets/sponsor-alipay-crop.jpg', name: '支付宝', tip: '支付宝「扫一扫」' },
+    { src: 'assets/sponsor-wechat-crop.png', name: '微信支付', tip: '微信「扫一扫」' },
+  ];
+  for (const it of items) {
+    const card = el('div', 'qr-card');
+    const img = el('img', 'qr-img');
+    img.src = it.src;
+    img.alt = it.name;
+    card.append(img);
+    card.append(el('div', 'qr-name', it.name));
+    card.append(el('div', 'qr-tip', it.tip));
+    grid.append(card);
+  }
+  box.append(grid);
+  mask.append(box);
+  mask.onclick = (e) => { if (e.target === mask) mask.remove(); };
+  document.body.append(mask);
+  const onKey = (e) => {
+    if (e.key === 'Escape') { mask.remove(); document.removeEventListener('keydown', onKey); }
+  };
+  document.addEventListener('keydown', onKey);
 }
 
 /* ---------------- 事件绑定 ---------------- */

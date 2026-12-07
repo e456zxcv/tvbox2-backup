@@ -427,3 +427,26 @@ button, input, select { font: inherit; }
 .all-line-speed.fast { color: #4fc07a; }
 .all-line-speed.mid { color: #d8a63a; }
 .all-line-speed.slow { color: #e06b5e; }
+
+/* ========== 赞助弹层 ========== */
+.mask {
+  position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 80;
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+}
+.modal {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: 0 20px 60px var(--shadow); max-width: 720px; width: 100%;
+  padding: 18px 20px 22px;
+}
+.modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.modal-title { font-size: 16px; font-weight: 600; color: var(--text); }
+.modal-x { padding: 5px 12px; font-size: 12.5px; }
+.modal-note { font-size: 12.5px; color: var(--muted); margin-bottom: 16px; line-height: 1.7; }
+.qr-grid { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; }
+.qr-card {
+  background: var(--panel2); border: 1px solid var(--line); border-radius: 12px;
+  padding: 12px; text-align: center; flex: 1 1 260px; max-width: 300px;
+}
+.qr-img { width: 100%; height: auto; border-radius: 8px; display: block; }
+.qr-name { margin-top: 10px; font-size: 14px; color: var(--text); font-weight: 600; }
+.qr-tip { margin-top: 3px; font-size: 12px; color: var(--muted); }
