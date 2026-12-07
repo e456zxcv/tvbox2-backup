@@ -16,8 +16,16 @@ try { app.setPath('sessionData', DATA_DIR); } catch (e) { /* ignore */ }
 
 const CFG_PATH = path.join(DATA_DIR, 'config.json');
 
-const DEFAULT_SITES = [
-];
+// 仓库里不带任何片源。本机若需要预置站点，把列表放在同目录的 sites.local.json
+// （该文件已写进 .gitignore，不会被推送），没有这个文件就是纯空壳、启动后自己添加。
+const DEFAULT_SITES = (function () {
+  try {
+    const arr = JSON.parse(fs.readFileSync(path.join(__dirname, 'sites.local.json'), 'utf8'));
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) {
+    return [];
+  }
+})();
 
 const DEFAULT_CFG = {
   version: 3,
