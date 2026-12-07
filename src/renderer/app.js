@@ -496,7 +496,7 @@ function renderBucket(bucket, sub, fromNav) {
     const siteObj = isSite ? siteByKey(siteKey) : null;
     const chip = el('div', 'chip' + (sub === name ? ' active' : ''), isSite ? ('来源·' + (siteObj ? siteObj.name : siteKey)) : name);
     const m = isSite ? null : b.subs.get(name);
-    if (m && !(bucket === '伦理片' && ETH_AREA[name])) chip.append(el('span', 'c', String(m.size)));
+    if (m && !(bucket === '伦理片' && ETH_AREA[name]) && !genreOf(bucket, name)) chip.append(el('span', 'c', String(m.size)));
     chip.onclick = () => renderBucket(bucket, name);
     chips.append(chip);
   }
