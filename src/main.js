@@ -758,6 +758,21 @@ function createWindow() {
   return win;
 }
 
+// 常见图床 / 海报域名的防盗链要求，命中就给对应的 Referer
+const PIC_REFERERS = [
+  [/doubanio\.com|douban\.com/i, 'https://movie.douban.com/'],
+  [/qpic\.cn/i, 'https://v.qq.com/'],
+  [/iqiyipic\.com|iqiyi\.com/i, 'https://www.iqiyi.com/'],
+  [/ykimg\.com|youku\.com/i, 'https://www.youku.com/'],
+  [/mgtv\.com|hitv\.com/i, 'https://www.mgtv.com/'],
+  [/hdslb\.com|bilibili\.com/i, 'https://www.bilibili.com/'],
+  [/mtime\.com|mtimg/i, 'https://www.mtime.com/'],
+];
+function picReferer(u) {
+  for (const [re, ref] of PIC_REFERERS) if (re.test(u)) return ref;
+  return '';
+}
+
 app.whenReady().then(() => {
   // 给 m3u8/ts 请求补 Referer，规避部分采集站对分片的来源校验
   try {
@@ -766,6 +781,13 @@ app.whenReady().then(() => {
       try {
         if (/\.(m3u8|ts|m4s)(\?|$)/i.test(details.url) && !h.Referer) {
           h.Referer = new URL(details.url).origin + '/';
+        }
+        // 封面图防盗链：豆瓣图不带 movie.douban.com 的 Referer 一律回 418，
+        // 之前卡片上那几张“加载不出来”就是这么来的。这里统一补一个自家站点来源。
+        const ref = picReferer(details.url);
+        if (ref) {
+          for (const k of Object.keys(h)) if (k.toLowerCase() === 'referer') delete h[k];
+          h.Referer = ref;
         }
       } catch (e) { /* ignore */ }
       cb({ requestHeaders: h });

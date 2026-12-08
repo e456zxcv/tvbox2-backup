@@ -963,10 +963,55 @@ function loadThumbs() {
 }
 function scheduleThumbs() {
   if (_thumbTimer) return;
-  _thumbTimer = setTimeout(() => { _thumbTimer = 0; loadThumbs(); }, 60);
+  _thumbTimer = setTimeout(() => { _thumbTimer = 0; loadThumbs(); fillMissingPics(); }, 60);
 }
 // 保险：万一某次滚动/插入没触发到（窗口被遮挡时定时器和 rAF 都会被系统节流），每秒补扫一次
 setInterval(() => { if (document.querySelector('#view img[data-src]')) loadThumbs(); }, 1000);
+
+/* 封面兜底：
+   1) 采集站常在失效图后面加 #err日期 这种标记，渲染前把锚点去掉，否则看着像坏链；
+   2) 有的站这条片子根本没给图，但同一部片在别的站有图，按片名互相借一下；
+   3) 实在都没有，就留占位块，不再留一块黑。 */
+const PIC_INDEX = new Map();   // 片名 → 可用封面
+const PIC_TRIED = new Set();   // 已经试过借图的片名，避免每秒重试
+function cleanPic(p) {
+  if (!p) return '';
+  let s = String(p).trim();
+  const i = s.indexOf('#');
+  if (i > 0) s = s.slice(0, i);
+  return /^https?:\/\//i.test(s) || s.startsWith('data:') ? s : '';
+}
+function picOf(it) {
+  const own = cleanPic(it && it.pic);
+  if (own) return own;
+  return PIC_INDEX.get(it && it.name) || '';
+}
+function fillMissingPics() {
+  const nodes = document.querySelectorAll('#view .movie');
+  for (const m of nodes) {
+    const ph = m.querySelector('.ph');
+    if (!ph) continue;
+    const nameEl = m.querySelector('.name');
+    if (!nameEl) continue;
+    const name = nameEl.textContent;
+    if (PIC_TRIED.has(name)) continue;
+    const p = PIC_INDEX.get(name);
+    if (!p) continue;
+    PIC_TRIED.add(name);
+    const thumb = m.querySelector('.thumb');
+    if (!thumb || thumb.querySelector('img,canvas')) continue;
+    ph.remove();
+    const img = el('img');
+    img.loading = 'eager';
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    img.dataset.src = p;
+    img.onload = () => { shrinkThumb(img); };
+    img.onerror = () => { img.remove(); if (!thumb.querySelector('.ph')) thumb.prepend(el('div', 'ph', '🎬')); };
+    thumb.prepend(img);
+    scheduleThumbs();
+  }
+}
 
 // 关键一步：卡片只有 158px 宽，源站却常给 1500×2100 的原图，一次性全解码后
 // 滚动每帧都要重采样，越滚越卡。这里在图片加载完后先缩成缩略图，再用 canvas 顶掉 img，
@@ -987,14 +1032,17 @@ async function shrinkThumb(img) {
 function movieCard(it, site, onClick, hint) {
   const card = el('div', 'movie');
   const thumb = el('div', 'thumb');
-  if (it.pic) {
+  const own = cleanPic(it.pic);
+  if (own) PIC_INDEX.set(it.name, own);   // 记下来，给同名的无图条目借用
+  const pic = own || PIC_INDEX.get(it.name) || '';
+  if (pic) {
     const img = el('img');
     // 原生 lazy 在快网下会预载出一千多像素，写真区几百万像素的原图一解码就卡一帧；
     // 这里改成自己用 IntersectionObserver 只喂视口附近 500px 内的图
-    img.loading = 'lazy';           // 兜底：万一 observer 没生效
+    img.loading = 'eager';          // 由下面的 observer 控制何时赋值 src，原生 lazy 会二次拦截、导致图永远不请求
     img.decoding = 'async';
-    img.referrerPolicy = 'no-referrer';
-    img.dataset.src = it.pic;
+    img.referrerPolicy = 'no-referrer';   // 请求头里的 Referer 由主进程统一补
+    img.dataset.src = pic;
     img.onload = () => { shrinkThumb(img); };
     img.onerror = () => { img.remove(); thumb.append(el('div', 'ph', '🎬')); };
     thumb.append(img);
