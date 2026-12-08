@@ -1073,6 +1073,13 @@ function renderBucket(bucket, sub, fromNav) {
     chip.onclick = () => renderBucket(bucket, name);
     chips.append(chip);
   }
+  // 「私享」这类小项特别多的分类：筛选条默认只占一行，鼠标移上去展开、移开收回，
+  // 右侧的小标签写明当前选中的小项，免得收起后看不出自己在哪一格
+  if (bucket === '私享' && chips.children.length > 14) {
+    const cur = (sub && sub !== '全部') ? sub : '全部';
+    chips.classList.add('shrink');
+    chips.setAttribute('data-tip', (chips.children.length - 1) + ' 个小项 · 当前：' + cur + ' · 移上来展开');
+  }
   view.append(chips);
 
   const targetsNow = listTargets(bucket, sub);
