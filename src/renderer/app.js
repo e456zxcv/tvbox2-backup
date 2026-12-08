@@ -189,13 +189,15 @@ function ancestry(leaf, byId) {
 /* forceBucket / forceSub：某些站的分类名（自拍偷拍、制服丝袜之类）不属于本程序的任何大类，
    靠名字认不出来。站点配置里写 forceBucket 就把它的分类整包塞进指定大类，
    写 forceSub 还能统一归到某个子分类下面，免得一次冒出几十个 chip。 */
-function collectLeaves(classes, forceBucket, forceSub) {
+function collectLeaves(classes, forceBucket, forceSub, dropTypes) {
   const byId = new Map(classes.map((c) => [c.id, c]));
   const parents = new Set(classes.filter((c) => String(c.pid) !== '0').map((c) => c.pid));
   const out = [];
   for (const leaf of classes) {
     if (!leaf.id || !leaf.name) continue;
     if (parents.has(leaf.id)) continue;
+    // dropTypes：站点里有些分类是空壳（能列出来，但一条内容都没有），条目里写名字就能直接剔掉
+    if (dropTypes && dropTypes.indexOf(String(leaf.name).trim()) >= 0) continue;
     const chain = ancestry(leaf, byId);
     if (chain.some((c) => SKIP.test(c.name))) continue;
     let bucket = forceBucket || null;
@@ -272,7 +274,7 @@ function buildCats() {
   for (const s of enabledSites()) {
     const r = S.catesOk[s.key];
     if (!r || !r.ok) continue;
-    for (const leaf of collectLeaves(r.classes, s.forceBucket, s.forceSub)) {
+    for (const leaf of collectLeaves(r.classes, s.forceBucket, s.forceSub, s.dropTypes)) {
       if (!out.has(leaf.bucket)) out.set(leaf.bucket, { subs: new Map(), sites: new Set() });
       const b = out.get(leaf.bucket);
       b.sites.add(s.key);
