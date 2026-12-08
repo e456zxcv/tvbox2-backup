@@ -338,6 +338,99 @@ function buildNav(active) {
     if (S.cats && !S.cats.get(name)) continue;
     add(name, name);
   }
+  updateResumeBtn();
+}
+
+/* ---------------- 继续观看：侧栏按钮 + 独立列表页 ---------------- */
+function updateResumeBtn() {
+  const b = $('#btn-resume');
+  if (!b) return;
+  const n = resumeList().length;
+  b.textContent = n ? ('继续观看 · ' + n) : '继续观看';
+  b.title = n ? (n + ' 部没看完，点开接着看') : '还没有播放记录';
+}
+
+function resumeRow(x) {
+  const row = el('div', 'rrow');
+  const th = el('div', 'rthumb');
+  if (x.rec.pic) {
+    const im = el('img');
+    im.referrerPolicy = 'no-referrer';
+    im.src = x.rec.pic;
+    th.append(im);
+  }
+  const dur = x.rec.dur || 0, t = x.rec.t || 0;
+  const pct = dur > 0 ? Math.min(99, Math.max(2, Math.round(t / dur * 100))) : 8;
+  const bar = el('div', 'rbar');
+  const fill = el('div', 'rfill');
+  fill.style.width = pct + '%';
+  bar.append(fill);
+  th.append(bar);
+  row.append(th);
+
+  const info = el('div', 'rinfo');
+  info.append(el('div', 'rname', x.rec.name || '未知影片'));
+  const left = dur > 0 ? Math.max(1, Math.round((dur - t) / 60)) : 0;
+  const bits = [];
+  if (x.rec.epName) bits.push(x.rec.epName);
+  bits.push('看到 ' + fmtTime(t));
+  bits.push(left ? '剩余 ' + left + ' 分钟' : '快看完了');
+  info.append(el('div', 'rmeta', bits.join('  ·  ')));
+  const siteName = (siteByKey(x.siteKey) || {}).name;
+  if (siteName) info.append(el('div', 'rmeta', '来源 · ' + siteName));
+  row.append(info);
+
+  const go = el('button', 'btn rgo', '接着看');
+  go.onclick = (e) => { e.stopPropagation(); openFromResume(x); };
+  row.append(go);
+
+  const del = el('button', 'btn ghost rdel', '删除');
+  del.title = '把这条记录从列表里删掉';
+  del.onclick = (e) => {
+    e.stopPropagation();
+    posDel(x.key);
+    updateResumeBtn();
+    // 删完重画整页：列表按 12 条截断，光删一个 DOM 行会让计数和实际对不上
+    renderResume(true);
+  };
+  row.append(del);
+
+  row.onclick = () => openFromResume(x);
+  return row;
+}
+
+function openFromResume(x) {
+  const s = siteByKey(x.siteKey);
+  if (!s) { toast('这部片所在的源已经被关掉了'); return; }
+  openDetail(s, { id: x.id });
+}
+
+function renderResume(fromNav) {
+  if (!fromNav) navPush();
+  S.view = 'resume';
+  const view = $('#view');
+  clear(view);
+  view.onscroll = null;
+  view.classList.remove('home-view');
+  buildNav(null);
+
+  const topBar = el('div', 'top-bar');
+  const back = el('button', 'btn ghost back-sm', '← 返回');
+  back.onclick = () => navBack();
+  topBar.append(back, el('span', 'top-note', '记录只存在本机，换机器或清缓存就没有了'));
+  view.append(topBar);
+
+  view.append(el('div', 'view-head', '继续观看'));
+  const list = resumeList();
+  if (!list.length) {
+    view.append(el('div', 'empty', '还没有播放记录。随便点开一部片看几分钟，关掉之后就会出现在这里。'));
+    setStatus('继续观看 · 0 条');
+    return;
+  }
+  const wrap = el('div', 'rlist');
+  for (const x of list) wrap.append(resumeRow(x));
+  view.append(wrap);
+  setStatus('继续观看 · ' + list.length + ' 条');
 }
 
 /* ---------------- 首页（hero + 横向行） ---------------- */
@@ -545,10 +638,6 @@ async function supplementBucket(name, list, seenAll, want) {
 }
 
 async function renderHomeRows(inner) {
-  // 继续观看
-  const rs = resumeList();
-  if (rs.length) homeRow(inner, '继续观看', '', null, rs, resumeCard);
-
   // 我的收藏
   const favs = favAll();
   if (favs.length) {
@@ -832,30 +921,35 @@ function openAdultPin() {
   [p1, p2].forEach((i) => i && i.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); }));
 }
 
-/* 封面懒加载：只给视口附近 500px 内的卡片塞 src，其余先挂 data-src，滚到跟前再加载。
+/* 封面懒加载：只给视口上下 600px 内的卡片塞 src，其余先挂 data-src，滚到跟前再加载。
    原生 loading=lazy 在快网下预载距离很大（能到一千多像素外），写真区几百万像素的原图
-   一解码就是一帧卡顿，所以自己控制这个距离。 */
-let _thumbIO = null;
-function thumbIO() {
-  if (_thumbIO) return _thumbIO;
-  const root = document.getElementById('view');
-  if (!('IntersectionObserver' in window) || !root) return null;
-  _thumbIO = new IntersectionObserver((es) => {
-    for (const e of es) {
-      if (!e.isIntersecting) continue;
-      const img = e.target;
-      _thumbIO.unobserve(img);
-      const src = img.dataset.src;
-      if (src) { delete img.dataset.src; img.src = src; }
-    }
-  }, { root: root, rootMargin: '500px 0px', threshold: 0 });
-  return _thumbIO;
+   一解码就是一帧卡顿，所以自己控制这个距离。
+   早先用 IntersectionObserver 做，实测元素先 observe 再插入 DOM 时回调会漏掉，
+   结果一半卡片一直停在 data-src、海报墙大片空白，改成按位置算，不再依赖介入时机。 */
+let _thumbTimer = 0;
+function loadThumbs() {
+  const view = document.getElementById('view');
+  if (!view) return;
+  const PAD = 600;
+  const box = view.getBoundingClientRect();
+  const minY = box.top - PAD, maxY = box.bottom + PAD;
+  let n = 0;
+  for (const img of view.querySelectorAll('img[data-src]')) {
+    if (n >= 40) break;                       // 每次最多补 40 张，免得一帧解码几十张大图
+    const r = img.getBoundingClientRect();
+    if (!r.height || r.bottom < minY || r.top > maxY) continue;
+    const src = img.dataset.src;
+    delete img.dataset.src;
+    img.src = src;
+    n += 1;
+  }
 }
-function observeThumb(img) {
-  const io = thumbIO();
-  if (io) io.observe(img);
-  else { img.src = img.dataset.src; delete img.dataset.src; }
+function scheduleThumbs() {
+  if (_thumbTimer) return;
+  _thumbTimer = setTimeout(() => { _thumbTimer = 0; loadThumbs(); }, 60);
 }
+// 保险：万一某次滚动/插入没触发到（窗口被遮挡时定时器和 rAF 都会被系统节流），每秒补扫一次
+setInterval(() => { if (document.querySelector('#view img[data-src]')) loadThumbs(); }, 1000);
 
 // 关键一步：卡片只有 158px 宽，源站却常给 1500×2100 的原图，一次性全解码后
 // 滚动每帧都要重采样，越滚越卡。这里在图片加载完后先缩成缩略图，再用 canvas 顶掉 img，
@@ -887,7 +981,7 @@ function movieCard(it, site, onClick, hint) {
     img.onload = () => { shrinkThumb(img); };
     img.onerror = () => { img.remove(); thumb.append(el('div', 'ph', '🎬')); };
     thumb.append(img);
-    observeThumb(img);
+    scheduleThumbs();
   } else thumb.append(el('div', 'ph', '🎬'));
   if (it.remarks) thumb.append(el('div', 'tag', it.remarks));
   if (hint) thumb.append(el('div', 'tag tag-hit', hint));
@@ -1248,19 +1342,22 @@ function spinner() {
 
 function attachScroll() {
   const view = $('#view');
-  // 滚动事件一帧可能来十几次，用 rAF 压到每帧最多判断一次，避免把主线程抢光
-  let ticking = false;
+  // 滚动事件一帧可能来十几次，用时间戳压到 80ms 最多判断一次（不用 rAF：窗口被遮挡时 rAF 停摆）
+  let lastCheck = 0;
+  let tail = 0;
   view.onscroll = () => {
-    if (ticking) return;
-    ticking = true;
-    requestAnimationFrame(() => {
-      ticking = false;
-      if (view.scrollTop + view.clientHeight >= view.scrollHeight - 400) {
-        if (S.view === 'bucket' && S.list) loadListMore();
-        if (S.view === 'bucket' && S.kw) loadKwMore();
-        if (S.view === 'search' && S.search) loadSearchMore();
-      }
-    });
+    // 停手后再扫一遍，补上快速滑动时被跳过的卡片
+    clearTimeout(tail);
+    tail = setTimeout(() => loadThumbs(), 250);
+    scheduleThumbs();
+    const now = performance.now();
+    if (now - lastCheck < 80) return;
+    lastCheck = now;
+    if (view.scrollTop + view.clientHeight >= view.scrollHeight - 400) {
+      if (S.view === 'bucket' && S.list) loadListMore();
+      if (S.view === 'bucket' && S.kw) loadKwMore();
+      if (S.view === 'search' && S.search) loadSearchMore();
+    }
   };
 }
 
@@ -2533,6 +2630,7 @@ if (window.api && api.onActorProgress) {
 }
 if ($('#btn-home')) $('#btn-home').onclick = () => { if (S.cfg) renderHome(); };
 $('#btn-settings').onclick = () => { if (S.cfg) renderSettings(); };
+if ($('#btn-resume')) $('#btn-resume').onclick = () => { if (S.cfg) renderResume(); };
 $('#btn-sponsor').onclick = () => openSponsor();
 $('#q').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {

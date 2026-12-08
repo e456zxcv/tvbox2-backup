@@ -1,6 +1,6 @@
 {
   "name": "tvbox2",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "private": true,
   "description": "影视聚合桌面客户端（自建版）",
   "main": "src/main.js",
