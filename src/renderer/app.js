@@ -33,7 +33,7 @@ const BUCKETS = [
   { name: '体育', re: /体育|赛事|足球|篮球|台球/ },
   { name: '少儿', re: /少儿|儿童|亲子|幼教|益智/ },
 ];
-const ORDER = ['电影', '福利', '电视剧', '动漫', '综艺', '纪录片', '短剧', '体育', '少儿'];
+const ORDER = ['电影', '福利', '私享', '电视剧', '动漫', '综艺', '纪录片', '短剧', '体育', '少儿'];
 const SUBS = {
   电影: [
     { name: '动作', re: /动作/ }, { name: '喜剧', re: /喜剧/ }, { name: '爱情', re: /爱情|言情/ },
@@ -700,7 +700,7 @@ async function renderHomeRows(inner) {
   const paintAll = () => {
     for (const name of ORDER) {
       if (bucketHidden(name)) continue;
-      if (name === '福利') continue;   // 成人向内容只从顶栏分类进，首页不放行
+      if (name === '福利' || name === '私享') continue;   // 成人向内容只从顶栏分类进，首页不放行
       paintRow(name);
     }
     // 补出来的行要插回 ORDER 位置：按顺序 append 一遍即可
@@ -805,7 +805,7 @@ function adultBlocked(it) {
   return ADULT_NAME_RE.test(String(it.name || ''));
 }
 // 成人模式开启时，整个「福利」大类连同入口一并隐藏
-function bucketHidden(name) { return adultModeOn() && name === '福利'; }
+function bucketHidden(name) { return adultModeOn() && (name === '福利' || name === '私享'); }
 
 /* ---- 成人模式密码：本机设、本机校验，config 里只存哈希 ---- */
 function adultPinSaved() {
@@ -1029,10 +1029,10 @@ function subListFor(bucket) {
   const genre = (GENRE[bucket] || []).map((x) => x.name);
   // 类型细分排在最前，重名时以它为准（它比站点分类覆盖更全）
   const names = [...new Set([...genre, ...ruleOrder, ...b.subs.keys(), ...forced])];
-  // 配了 forceBucket 的站（分类名认不出来、整包塞进本大类的）单独给一个「来源·站点名」入口，
-  // 免得好几十个分类挤在同一个子分类里，排在后面根本翻不到
+  // 配了 forceBucket 且被合并进公共子分类的站，才需要一个「来源·站点名」入口；
+  // 独占整个大类的站不用（大项本身就是它）
   for (const s of enabledSites()) {
-    if (!s.forceBucket || s.forceBucket !== bucket) continue;
+    if (!s.forceBucket || s.forceBucket !== bucket || !s.forceSub) continue;
     const tag = '@site:' + s.key;
     if (!names.includes(tag)) names.push(tag);
   }
@@ -1112,6 +1112,9 @@ function renderBucket(bucket, sub, fromNav) {
       const span = e.min ? (e.min + '–' + e.max + ' 年') : ('1970 年及更早');
       view.append(el('div', 'hint-line', '按影片的「年份」字段筛：只留 ' + span + ' 发行的条目（「2000年代」= 2001–2010，依此类推）。源站约有半数福利不填年份，这些会被跳过，所以条目会明显少于总数。'));
     }
+  }
+  if (bucket === '私享') {
+    view.append(el('div', 'hint-line', '独立大项：专放分类名不属于任何常见类目的采集站，按它自己的分类拆成小项。开启「内容屏蔽」时，本项与「福利」一起隐藏。'));
   }
   const gNow = genreOf(bucket, sub);
   if (gNow) {
