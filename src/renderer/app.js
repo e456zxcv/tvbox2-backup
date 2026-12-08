@@ -33,7 +33,7 @@ const BUCKETS = [
   { name: '体育', re: /体育|赛事|足球|篮球|台球/ },
   { name: '少儿', re: /少儿|儿童|亲子|幼教|益智/ },
 ];
-const ORDER = ['电影', '福利', '私享', '电视剧', '动漫', '综艺', '纪录片', '短剧', '体育', '少儿'];
+const ORDER = ['电影', '福利', '私享', '暗格', '电视剧', '动漫', '综艺', '纪录片', '短剧', '体育', '少儿'];
 const SUBS = {
   电影: [
     { name: '动作', re: /动作/ }, { name: '喜剧', re: /喜剧/ }, { name: '爱情', re: /爱情|言情/ },
@@ -700,7 +700,7 @@ async function renderHomeRows(inner) {
   const paintAll = () => {
     for (const name of ORDER) {
       if (bucketHidden(name)) continue;
-      if (name === '福利' || name === '私享') continue;   // 成人向内容只从顶栏分类进，首页不放行
+      if (name === '福利' || name === '私享' || name === '暗格') continue;   // 成人向内容只从顶栏分类进，首页不放行
       paintRow(name);
     }
     // 补出来的行要插回 ORDER 位置：按顺序 append 一遍即可
@@ -805,7 +805,7 @@ function adultBlocked(it) {
   return ADULT_NAME_RE.test(String(it.name || ''));
 }
 // 成人模式开启时，整个「福利」大类连同入口一并隐藏
-function bucketHidden(name) { return adultModeOn() && (name === '福利' || name === '私享'); }
+function bucketHidden(name) { return adultModeOn() && (name === '福利' || name === '私享' || name === '暗格'); }
 
 /* ---- 成人模式密码：本机设、本机校验，config 里只存哈希 ---- */
 function adultPinSaved() {
@@ -1075,7 +1075,7 @@ function renderBucket(bucket, sub, fromNav) {
   }
   // 「私享」这类小项特别多的分类：筛选条默认只占一行，鼠标移上去展开、移开收回，
   // 右侧的小标签写明当前选中的小项，免得收起后看不出自己在哪一格
-  if (bucket === '私享' && chips.children.length > 14) {
+  if (enabledSites().some((x) => x.forceBucket === bucket) && chips.children.length > 14) {
     const cur = (sub && sub !== '全部') ? sub : '全部';
     chips.classList.add('shrink');
     chips.setAttribute('data-tip', (chips.children.length - 1) + ' 个小项 · 当前：' + cur + ' · 移上来展开');
@@ -1120,7 +1120,7 @@ function renderBucket(bucket, sub, fromNav) {
       view.append(el('div', 'hint-line', '按影片的「年份」字段筛：只留 ' + span + ' 发行的条目（「2000年代」= 2001–2010，依此类推）。源站约有半数福利不填年份，这些会被跳过，所以条目会明显少于总数。'));
     }
   }
-  if (bucket === '私享') {
+  if (enabledSites().some((x) => x.forceBucket === bucket)) {
     view.append(el('div', 'hint-line', '独立大项：专放分类名不属于任何常见类目的采集站，按它自己的分类拆成小项。开启「内容屏蔽」时，本项与「福利」一起隐藏。'));
   }
   const gNow = genreOf(bucket, sub);
@@ -2696,3 +2696,4 @@ $('#q').addEventListener('keydown', (e) => {
 });
 
 boot();
+
