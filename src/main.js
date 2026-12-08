@@ -201,10 +201,23 @@ function pageItem(api, raw) {
   };
 }
 
-async function cmd(api, params) {
+async function cmd(api, params, timeout) {
   const qs = new URLSearchParams(params).toString();
   const sep = api.includes('?') ? '&' : '?';
-  return httpGet(api + sep + qs);
+  return httpGet(api + sep + qs, timeout);
+}
+
+// 有的源站单页要十几秒（数据库慢、分类大），12 秒一超时就当「没内容」，看着像坏站。
+// 所以列表/分类/详情统一给 20 秒，超时或连接错误再补一次。
+const SLOW_TIMEOUT = 20000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function cmdRetry(api, params, timeout = SLOW_TIMEOUT, tries = 2) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    try { return await cmd(api, params, timeout); }
+    catch (e) { last = e; if (i + 1 < tries) await sleep(700); }
+  }
+  throw last;
 }
 
 // ---------- 线路测速 ----------
@@ -320,7 +333,7 @@ ipcMain.handle('cfg:pinHash', async (_e, { pin, salt }) => {
 ipcMain.handle('cms:cates', async (_e, { api }) => {
   const t0 = Date.now();
   try {
-    const res = await cmd(api, { ac: 'list' });
+    const res = await cmdRetry(api, { ac: 'list' });
     const j = toJson(res);
     if (!j.ok) return { ok: false, error: j.error, preview: j.preview, ms: Date.now() - t0 };
     const cls = Array.isArray(j.data.class) ? j.data.class.map(normClass) : [];
@@ -336,7 +349,7 @@ ipcMain.handle('cms:page', async (_e, { api, typeId, page, wd }) => {
     const params = { ac: 'detail', pg: String(page || 1) };
     if (typeId) params.t = String(typeId);
     if (wd) params.wd = String(wd);
-    const res = await cmd(api, params);
+    const res = await cmdRetry(api, params);
     const j = toJson(res);
     if (!j.ok) return { ok: false, error: j.error, preview: j.preview, ms: Date.now() - t0 };
     const list = Array.isArray(j.data.list) ? j.data.list.map((raw) => pageItem(api, raw)).filter(Boolean) : [];
@@ -356,7 +369,7 @@ ipcMain.handle('cms:detail', async (_e, { api, id }) => {
   try {
     const hit = DETAIL_CACHE.get(api + '|' + String(id));
     if (hit && hit.sources && hit.sources.length) return { ok: true, item: hit, cached: true };
-    const res = await cmd(api, { ac: 'detail', ids: String(id) });
+    const res = await cmdRetry(api, { ac: 'detail', ids: String(id) });
     const j = toJson(res);
     if (!j.ok) return { ok: false, error: j.error, preview: j.preview };
     const raw = (j.data.list || [])[0];
@@ -768,3 +781,4 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
+
