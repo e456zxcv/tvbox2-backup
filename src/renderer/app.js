@@ -49,6 +49,9 @@ const SUBS = {
     { name: '菲律宾', re: /菲律宾|菲利兵|菲律賓|菲国/ },
     { name: '东南亚', re: /东南亚|泰国|越南|新马|印尼|新加坡/ },
     { name: '欧美', re: /^西方|^欧美/ },
+    { name: '经典老片', re: /经典老片/ },
+    { name: '经典老片·日本', re: /^经典老片·日本$/ }, { name: '经典老片·欧美', re: /^经典老片·欧美$/ },
+    { name: '经典老片·港台', re: /^经典老片·港台$/ },
     { name: '1970年前', re: /^196\d|^1970/ }, { name: '1970年代', re: /^197[1-9]|^1980/ },
     { name: '1980年代', re: /^198[1-9]|^1990/ }, { name: '1990年代', re: /^199[1-9]|^2000/ },
     { name: '2000年代', re: /^200[1-9]|^2010$/ }, { name: '2010年代', re: /^201[1-9]|^2020$/ },
@@ -136,6 +139,8 @@ const ETH_AREA = {
 // 福利再按年代筛。一段 = 前一个十年+1 到本十年（「2000年代」= 2001–2010），跟用户口径一致。
 // 站里 vod_year 有一半是空的，所以只做年代段，别切到单年
 const ETH_ERA = {
+  // 大汇总：1990 年（含）以前的全部收进来，等于「1970年前 + 1970年代 + 1980年代」三段合一
+  '经典老片': { max: 1990 },
   '1970年前': { max: 1970 },
   '1970年代': { min: 1971, max: 1980 },
   '1980年代': { min: 1981, max: 1990 },
@@ -143,6 +148,13 @@ const ETH_ERA = {
   '2000年代': { min: 2001, max: 2010 },
   '2010年代': { min: 2011, max: 2020 },
   '2020年代': { min: 2021, max: 2030 },
+};
+
+// 经典老片再按地区拆：1990 年及以前 且 地区命中。两个条件同时成立才算
+const ETH_ERA_AREA = {
+  '经典老片·日本': { max: 1990, area: '日本' },
+  '经典老片·欧美': { max: 1990, area: '欧美' },
+  '经典老片·港台': { max: 1990, area: '港台' },
 };
 
 const LATEST_ETH = '最新福利';
@@ -174,7 +186,10 @@ function ancestry(leaf, byId) {
   }
   return chain;
 }
-function collectLeaves(classes) {
+/* forceBucket / forceSub：某些站的分类名（自拍偷拍、制服丝袜之类）不属于本程序的任何大类，
+   靠名字认不出来。站点配置里写 forceBucket 就把它的分类整包塞进指定大类，
+   写 forceSub 还能统一归到某个子分类下面，免得一次冒出几十个 chip。 */
+function collectLeaves(classes, forceBucket, forceSub) {
   const byId = new Map(classes.map((c) => [c.id, c]));
   const parents = new Set(classes.filter((c) => String(c.pid) !== '0').map((c) => c.pid));
   const out = [];
@@ -183,10 +198,10 @@ function collectLeaves(classes) {
     if (parents.has(leaf.id)) continue;
     const chain = ancestry(leaf, byId);
     if (chain.some((c) => SKIP.test(c.name))) continue;
-    let bucket = null;
-    for (const c of chain) { const b = bucketOf(c.name); if (b) { bucket = b; break; } }
+    let bucket = forceBucket || null;
+    if (!bucket) for (const c of chain) { const b = bucketOf(c.name); if (b) { bucket = b; break; } }
     if (!bucket) continue;
-    out.push({ id: leaf.id, bucket, sub: subOf(bucket, leaf.name) });
+    out.push({ id: leaf.id, bucket, sub: forceSub || subOf(bucket, leaf.name) });
   }
   return out;
 }
@@ -257,7 +272,7 @@ function buildCats() {
   for (const s of enabledSites()) {
     const r = S.catesOk[s.key];
     if (!r || !r.ok) continue;
-    for (const leaf of collectLeaves(r.classes)) {
+    for (const leaf of collectLeaves(r.classes, s.forceBucket, s.forceSub)) {
       if (!out.has(leaf.bucket)) out.set(leaf.bucket, { subs: new Map(), sites: new Set() });
       const b = out.get(leaf.bucket);
       b.sites.add(s.key);
@@ -1014,6 +1029,13 @@ function subListFor(bucket) {
   const genre = (GENRE[bucket] || []).map((x) => x.name);
   // 类型细分排在最前，重名时以它为准（它比站点分类覆盖更全）
   const names = [...new Set([...genre, ...ruleOrder, ...b.subs.keys(), ...forced])];
+  // 配了 forceBucket 的站（分类名认不出来、整包塞进本大类的）单独给一个「来源·站点名」入口，
+  // 免得好几十个分类挤在同一个子分类里，排在后面根本翻不到
+  for (const s of enabledSites()) {
+    if (!s.forceBucket || s.forceBucket !== bucket) continue;
+    const tag = '@site:' + s.key;
+    if (!names.includes(tag)) names.push(tag);
+  }
   return names;
 }
 
@@ -1047,7 +1069,7 @@ function renderBucket(bucket, sub, fromNav) {
     const siteObj = isSite ? siteByKey(siteKey) : null;
     const chip = el('div', 'chip' + (sub === name ? ' active' : ''), isSite ? ('来源·' + (siteObj ? siteObj.name : siteKey)) : name);
     const m = isSite ? null : b.subs.get(name);
-    if (m && !(bucket === '福利' && (ETH_AREA[name] || ETH_ERA[name])) && !genreOf(bucket, name)) chip.append(el('span', 'c', String(m.size)));
+    if (m && !(bucket === '福利' && (ETH_AREA[name] || ETH_ERA[name] || ETH_ERA_AREA[name])) && !genreOf(bucket, name)) chip.append(el('span', 'c', String(m.size)));
     chip.onclick = () => renderBucket(bucket, name);
     chips.append(chip);
   }
@@ -1078,10 +1100,18 @@ function renderBucket(bucket, sub, fromNav) {
   if (bucket === '福利' && ETH_AREA[sub]) {
     view.append(el('div', 'hint-line', '按影片的「地区」字段筛选：汇总各站真人福利后只留地区属于「' + sub + '」的。源站没有这么细的分类，切换后要翻几页才凑齐，第一次会慢一点。'));
   }
+  if (bucket === '福利' && ETH_ERA_AREA[sub]) {
+    const conf = ETH_ERA_AREA[sub];
+    view.append(el('div', 'hint-line', '经典老片里的「' + conf.area + '」：1990 年（含）以前发行，且「地区」字段命中' + conf.area + '，两个条件都得满足。源站地区字段也常空着，空的不算，所以条目会比「经典老片」少一截。'));
+  }
   if (bucket === '福利' && ETH_ERA[sub]) {
     const e = ETH_ERA[sub];
-    const span = e.min ? (e.min + '–' + e.max + ' 年') : ('1970 年及更早');
-    view.append(el('div', 'hint-line', '按影片的「年份」字段筛：只留 ' + span + ' 发行的条目（「2000年代」= 2001–2010，依此类推）。源站约有半数福利不填年份，这些会被跳过，所以条目会明显少于总数。'));
+    if (sub === '经典老片') {
+      view.append(el('div', 'hint-line', '大汇总：把各站真人福利里 1990 年（含）以前发行的全部收进一页，等于「1970年前 + 1970年代 + 1980年代」三段合并。源站约有一半不填「年份」，这些老片筛不进来，所以条目会比总数少；嫌少可以回「其他福利」里手动翻。'));
+    } else {
+      const span = e.min ? (e.min + '–' + e.max + ' 年') : ('1970 年及更早');
+      view.append(el('div', 'hint-line', '按影片的「年份」字段筛：只留 ' + span + ' 发行的条目（「2000年代」= 2001–2010，依此类推）。源站约有半数福利不填年份，这些会被跳过，所以条目会明显少于总数。'));
+    }
   }
   const gNow = genreOf(bucket, sub);
   if (gNow) {
@@ -1134,6 +1164,19 @@ function listTargets(bucket, sub) {
     return out;
   }
   // 福利的年代子类：同样把真人伦理分类全扫一遍，再按 vod_year 过滤
+  if (bucket === '福利' && ETH_ERA_AREA[sub]) {
+    const conf = ETH_ERA_AREA[sub];
+    const areaRe = ETH_AREA[conf.area];
+    for (const [sn, m] of b.subs) {
+      if (!sn || /写真|热舞|里番|动漫|无码|無码/.test(sn)) continue;
+      for (const [siteKey, tids] of m) {
+        const site = siteByKey(siteKey);
+        if (!site || !site.enabled) continue;
+        for (const tid of tids) out.push({ site, typeId: tid, era: { max: conf.max }, areaRe });
+      }
+    }
+    return out;
+  }
   if (bucket === '福利' && ETH_ERA[sub]) {
     for (const [sn, m] of b.subs) {
       if (!sn || /写真|热舞|里番|动漫|无码|無码/.test(sn)) continue;
@@ -1303,7 +1346,7 @@ async function loadListMore() {
     return;
   }
   // 地区/类型筛选会把大部分条目筛掉，一页常常没几条；自动再翻几轮补上
-  if (added < 6 && anyMore && L.grid.children.length < 16 && (L.auto || 0) < 3 && (ETH_AREA[L.sub] || ETH_ERA[L.sub] || genreOf(L.bucket, L.sub))) {
+  if (added < 6 && anyMore && L.grid.children.length < 16 && (L.auto || 0) < 3 && (ETH_AREA[L.sub] || ETH_ERA[L.sub] || ETH_ERA_AREA[L.sub] || genreOf(L.bucket, L.sub))) {
     L.auto = (L.auto || 0) + 1;
     L.loading = false;
     L.more.append(el('div', 'loading', '正在往后翻页补足条目…'));

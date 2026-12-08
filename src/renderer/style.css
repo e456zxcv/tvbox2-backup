@@ -1116,3 +1116,13 @@ body { overflow: hidden; }
   opacity: .5; transition: opacity .15s ease, color .15s ease, border-color .15s ease;
 }
 .rrow .rdel:hover { opacity: 1; color: #ff8095; border-color: rgba(255,128,149,.45); }
+
+/* 首页横向行的海报宽度不统一：flex 项的 min-width 默认是 auto，
+   长片名（不换行的 .name）会把整张卡片从 158px 撑到 200/250/330 不等，
+   每一行因此大小不同。把 min-width 归零，宽度才由 flex-basis 说了算。 */
+.hrow > .movie { min-width: 0; }
+.hrow > .movie .name,
+.hrow > .movie .meta { max-width: 100%; }
+.grid > .movie { min-width: 0; }
+.grid > .movie .name,
+.grid > .movie .meta { max-width: 100%; }
