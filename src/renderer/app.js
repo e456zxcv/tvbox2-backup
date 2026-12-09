@@ -2608,13 +2608,18 @@ function renderSettings(fromNav) {
     };
     const saveBtn = el('button', 'btn primary', '保存并同步');
     saveBtn.onclick = async () => {
-      S.cfg.sites = rows.map((r) => ({
-        key: r.key || ('s' + Math.random().toString(36).slice(2, 8)),
-        name: (r.name || '').trim() || '未命名',
-        api: (r.api || '').trim(),
-        enabled: !!r.enabled,
-        searchable: !!r.searchable,
-      })).filter((r) => r.api);
+      // 以前这里是重建对象，只挑 5 个字段写回去，forceBucket / forceSub / dropTypes
+      // 这些「私享」「暗格」靠它们成型的扩展字段就被顺手抹掉了，两个大项直接消失。
+      // 现在保留行里带的全部字段，只覆盖可编辑的那几个。
+      S.cfg.sites = rows.map((r) => {
+        const o = Object.assign({}, r);
+        o.key = r.key || ('s' + Math.random().toString(36).slice(2, 8));
+        o.name = (r.name || '').trim() || '未命名';
+        o.api = (r.api || '').trim();
+        o.enabled = !!r.enabled;
+        o.searchable = !!r.searchable;
+        return o;
+      }).filter((r) => r.api);
       await api.saveCfg(S.cfg);
       toast('已保存，正在同步分类…');
       S.cats = null;

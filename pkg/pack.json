@@ -1,12 +1,12 @@
 {
-  "version": "0.3.6",
-  "name": "TVBox2-0.3.6.zip",
-  "size": 118879732,
-  "sha256": "cfab0204d8f6f2e4ce9262508290fd32182f36ec216a02695ca6246475b9cbf0",
+  "version": "0.3.7",
+  "name": "TVBox2-0.3.7.zip",
+  "size": 118880202,
+  "sha256": "68d1480e582dd0e0eea9feccd4a1e0c8f6a05b39ebaf3bcf734927ab096288b5",
   "parts": [
-    "TVBox2-0.3.6.zip.part01",
-    "TVBox2-0.3.6.zip.part02",
-    "TVBox2-0.3.6.zip.part03"
+    "TVBox2-0.3.7.zip.part01",
+    "TVBox2-0.3.7.zip.part02",
+    "TVBox2-0.3.7.zip.part03"
   ],
-  "built": "2026-12-09 23:47"
+  "built": "2026-12-09 23:56"
 }

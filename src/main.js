@@ -44,6 +44,17 @@ function loadCfg() {
     DEFAULT_SITES.forEach(function (d) {
       if (!have[d.key]) cfg.sites.push(JSON.parse(JSON.stringify(d)));
     });
+    // 扩展字段兜底：forceBucket / forceSub / dropTypes 决定「私享」「暗格」这些大项成不成型，
+    // 老配置或某次保存把它们弄丢时，按 sites.local.json 补回来（已有值不覆盖）。
+    var byKey = {};
+    DEFAULT_SITES.forEach(function (d) { byKey[d.key] = d; });
+    cfg.sites.forEach(function (s) {
+      var d = s && s.key ? byKey[s.key] : null;
+      if (!d) return;
+      ['forceBucket', 'forceSub', 'dropTypes', 'forceSubName'].forEach(function (f) {
+        if (d[f] !== undefined && s[f] === undefined) s[f] = d[f];
+      });
+    });
     cfg.ui = Object.assign({}, DEFAULT_CFG.ui, cfg.ui || {});
     // v1 -> v2：实测这些站的接口无视 wd 参数（直接吐最新列表）或明说不支持搜索，
     // 统一改成不可搜，避免搜索结果里混进无关条目
