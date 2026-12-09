@@ -2505,6 +2505,8 @@ function renderSettings(fromNav) {
   view.append(themeBox);
   view.append(el('div', 'loading', '切换后立即生效并写入配置，下次启动还是这个配色。'));
 
+  siteBlock();   // 接口列表放在最前面，进来就能关掉不用的站
+
   view.append(el('div', 'section-title', '演员索引'));
   view.append(el('div', 'loading', '采集站的搜索接口只认片名，不认演员名。这里把各站影片的主演信息抓到本地建索引，之后搜演员（如「周星驰」「汤姆·克鲁斯」）就能直接出作品。索引存在 data/actor-index.json。'));
   const idxStat = el('div', 'loading', '正在读取索引…');
@@ -2543,66 +2545,87 @@ function renderSettings(fromNav) {
   refreshStats();
   if (ACTOR_PROG) idxProg.textContent = actorProgText(ACTOR_PROG);
 
-  view.append(el('div', 'section-title', '站点设置'));
-  view.append(hint);
+  /* 接口列表：原来这里引用了一个没定义的 hint，一执行就抛错，整块压根没渲染出来。
+     现在补上说明，并把「共几个 / 启用几个」和批量开关一起做出来。 */
+  function siteBlock() {
+    view.append(el('div', 'section-title', '接口（片源）'));
+    view.append(el('div', 'loading', '一个接口就是一家采集站，名字和地址都能直接改。取消勾选「启用」后，这个站不参与首页聚合和搜索，但配置不会删，随时能再打开。改完点下面的「保存并同步」。'));
 
-  const list = el('div', 'site-list');
-  view.append(list);
+    const stat = el('div', 'loading', '');
+    view.append(stat);
 
-  const rows = [];
-  const draw = () => {
-    clear(list);
-    for (const r of rows) {
-      const row = el('div', 'site-row');
-      const nameIn = el('input'); nameIn.type = 'text'; nameIn.value = r.name;
-      nameIn.oninput = () => { r.name = nameIn.value; };
-      const apiIn = el('input'); apiIn.type = 'text'; apiIn.value = r.api;
-      apiIn.oninput = () => { r.api = apiIn.value; };
-      const en = el('label', 'switch');
-      const enCb = el('input'); enCb.type = 'checkbox'; enCb.checked = !!r.enabled;
-      enCb.onchange = () => { r.enabled = enCb.checked; };
-      en.append(enCb, document.createTextNode('启用'));
-      const se = el('label', 'switch');
-      const seCb = el('input'); seCb.type = 'checkbox'; seCb.checked = r.searchable !== false && r.searchable !== 0;
-      seCb.onchange = () => { r.searchable = seCb.checked; };
-      se.append(seCb, document.createTextNode('可搜索'));
-      const del = el('button', 'btn ghost', '删除');
-      del.onclick = () => { const i = rows.indexOf(r); if (i >= 0) rows.splice(i, 1); draw(); };
-      row.append(nameIn, apiIn, en, se, del);
-      list.append(row);
-    }
-  };
-  for (const s of S.cfg.sites) rows.push(Object.assign({}, s));
-  draw();
+    const quick = el('div');
+    quick.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;margin:8px 0 12px';
+    const allOn = el('button', 'btn ghost', '全部启用');
+    const allOff = el('button', 'btn ghost', '全部停用');
+    quick.append(allOn, allOff);
+    view.append(quick);
+
+    const list = el('div', 'site-list');
+    view.append(list);
+
+    const rows = [];
+    const paintStat = () => {
+      const on = rows.filter((r) => r.enabled).length;
+      stat.textContent = '共 ' + rows.length + ' 个接口，已启用 ' + on + ' 个' + (rows.length - on ? '，停用 ' + (rows.length - on) + ' 个' : '');
+    };
+    const draw = () => {
+      clear(list);
+      for (const r of rows) {
+        const row = el('div', 'site-row');
+        const nameIn = el('input'); nameIn.type = 'text'; nameIn.value = r.name; nameIn.title = '站点名';
+        nameIn.oninput = () => { r.name = nameIn.value; };
+        const apiIn = el('input'); apiIn.type = 'text'; apiIn.value = r.api; apiIn.title = '接口地址';
+        apiIn.oninput = () => { r.api = apiIn.value; };
+        const en = el('label', 'switch');
+        const enCb = el('input'); enCb.type = 'checkbox'; enCb.checked = !!r.enabled;
+        enCb.onchange = () => { r.enabled = enCb.checked; paintStat(); };
+        en.append(enCb, document.createTextNode('启用'));
+        const se = el('label', 'switch');
+        const seCb = el('input'); seCb.type = 'checkbox'; seCb.checked = r.searchable !== false && r.searchable !== 0;
+        seCb.onchange = () => { r.searchable = seCb.checked; };
+        se.append(seCb, document.createTextNode('可搜索'));
+        const del = el('button', 'btn ghost', '删除');
+        del.onclick = () => { const i = rows.indexOf(r); if (i >= 0) rows.splice(i, 1); draw(); };
+        row.append(nameIn, apiIn, en, se, del);
+        list.append(row);
+      }
+      paintStat();
+    };
+    for (const s of (S.cfg.sites || [])) rows.push(Object.assign({}, s));
+    draw();
+    allOn.onclick = () => { rows.forEach((r) => { r.enabled = true; }); draw(); };
+    allOff.onclick = () => { rows.forEach((r) => { r.enabled = false; }); draw(); };
 
   const btns = el('div');
-  btns.style.marginTop = '16px';
-  btns.style.display = 'flex';
-  btns.style.gap = '10px';
-  const addBtn = el('button', 'btn', '+ 新增站点');
-  addBtn.onclick = () => {
-    rows.push({ key: 's' + Date.now(), name: '新站点', api: '', enabled: true, searchable: true });
-    draw();
-  };
-  const saveBtn = el('button', 'btn primary', '保存并同步');
-  saveBtn.onclick = async () => {
-    S.cfg.sites = rows.map((r) => ({
-      key: r.key || ('s' + Math.random().toString(36).slice(2, 8)),
-      name: (r.name || '').trim() || '未命名',
-      api: (r.api || '').trim(),
-      enabled: !!r.enabled,
-      searchable: !!r.searchable,
-    })).filter((r) => r.api);
-    await api.saveCfg(S.cfg);
-    toast('已保存，正在同步分类…');
-    S.cats = null;
-    await refreshCates(true);
-    renderHome();
-  };
-  const cancelBtn = el('button', 'btn ghost', '放弃修改');
-  cancelBtn.onclick = () => { S.cfg = null; boot(); };
-  btns.append(addBtn, saveBtn, cancelBtn);
-  view.append(btns);
+    btns.style.marginTop = '16px';
+    btns.style.display = 'flex';
+    btns.style.gap = '10px';
+    const addBtn = el('button', 'btn', '+ 新增站点');
+    addBtn.onclick = () => {
+      rows.push({ key: 's' + Date.now(), name: '新站点', api: '', enabled: true, searchable: true });
+      draw();
+    };
+    const saveBtn = el('button', 'btn primary', '保存并同步');
+    saveBtn.onclick = async () => {
+      S.cfg.sites = rows.map((r) => ({
+        key: r.key || ('s' + Math.random().toString(36).slice(2, 8)),
+        name: (r.name || '').trim() || '未命名',
+        api: (r.api || '').trim(),
+        enabled: !!r.enabled,
+        searchable: !!r.searchable,
+      })).filter((r) => r.api);
+      await api.saveCfg(S.cfg);
+      toast('已保存，正在同步分类…');
+      S.cats = null;
+      await refreshCates(true);
+      renderHome();
+    };
+    const cancelBtn = el('button', 'btn ghost', '放弃修改');
+    cancelBtn.onclick = () => { S.cfg = null; boot(); };
+    btns.append(addBtn, saveBtn, cancelBtn);
+    view.append(btns);
+  }
 
   view.append(el('div', 'section-title', '在线更新（GitHub 同步）'));
   view.append(el('div', 'loading', '程序代码、分类逻辑、播放源列表都在 GitHub 仓库里。这里直接用 HTTP 下载源码包覆盖，不装 Git、不装任何别的软件。data 目录（配置、收藏、播放进度、演员索引）不动。仓库是公开的，不需要填令牌，直接点“检查更新”。'));
