@@ -273,8 +273,16 @@ function netRequest(rawUrl, timeout, maxBytes) {
 
 async function speedOne(url) {
   const t0 = Date.now();
+  // 有些站给的不是视频直链，而是它自己的网页播放页（樱花、西瓜、虎牙这类），
+  // 拿它当 m3u8 去拉，拉回来是一堆 HTML，只会报“连不上”。这里先按后缀分出来。
+  if (!/\.(m3u8|mp4|flv|webm|mkv)(\?|$)/i.test(url)) {
+    return { ok: false, reason: 'web', error: '网页地址，不是视频直链', ms: Date.now() - t0 };
+  }
   try {
     const mf = await netRequest(url, 9000, 256 * 1024);
+    if (/\.m3u8/i.test(url) && !/#EXTM3U/i.test(mf.body || '')) {
+      return { ok: false, reason: 'notm3u8', error: '返回的不是 m3u8 清单', ms: Date.now() - t0 };
+    }
     const segs = (mf.body || '').split(/\r?\n/).map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
     if (!segs.length) return { ok: false, error: '无分片（可能是嵌套 m3u8）', ms: Date.now() - t0 };
     const abs = (s) => {
@@ -307,7 +315,14 @@ async function speedOne(url) {
     }
     return { ok: true, bps: Number(mbps.toFixed(2)), bytes: sb, segs: samples.length, ms: Date.now() - t0 };
   } catch (e) {
-    return { ok: false, error: String((e && e.message) || e).slice(0, 70), ms: Date.now() - t0 };
+    const msg = String((e && e.message) || e);
+    let reason = 'net';
+    if (/ERR_NAME_NOT_RESOLVED|ENOTFOUND/i.test(msg)) reason = 'dns';
+    else if (/ERR_CONNECTION_RESET|ECONNRESET/i.test(msg)) reason = 'reset';
+    else if (/ERR_CONNECTION_REFUSED|ECONNREFUSED/i.test(msg)) reason = 'refused';
+    else if (/超时|TIMED_OUT/i.test(msg)) reason = 'timeout';
+    else if (/HTTP 4\d\d/.test(msg)) reason = 'http4xx';
+    return { ok: false, reason, error: msg.slice(0, 70), ms: Date.now() - t0 };
   }
 }
 

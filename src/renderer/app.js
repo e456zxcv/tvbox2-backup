@@ -2020,6 +2020,12 @@ async function openDetail(site, it, opt) {
   const playUrl = (url, ep, idx, lineIdx, resumeT) => {
     if (idx != null) curEpIdx = idx;
     if (lineIdx != null) curLine = lineIdx;
+    // 有的站给的是它自己的网页播放页，直接丢给 video 只会“连不上”，先拦下来把话说清楚
+    if (url && !/\.(m3u8|mp4|flv|webm|mkv)(\?|$)/i.test(url)) {
+      setStatus('这条线路给的是网页播放地址，程序解不出来，换个线路试试');
+      toast('「' + site.name + ' · ' + ((d.sources[lineIdx || 0] || {}).flag || '线路') + '」给的是网页地址，不是视频直链。点下面的「全部线路」换一条', 5000);
+      return;
+    }
     return startPlay(video, url, {
       key: pkey, epIdx: idx, epName: (ep && ep.name) || '', name: d.name || '',
       lineIdx: lineIdx || 0, resumeT: resumeT || 0, pic: d.pic || '',
@@ -2046,6 +2052,13 @@ async function openDetail(site, it, opt) {
   const lineTabs = [];
   d.sources.forEach((src, si) => {
     const tab = el('div', 'chip' + (si === startLine ? ' active' : ''), src.flag);
+    // 一眼标出“这站只给网页地址”，省得点了才发现播不了
+    const firstEp = ((src.episodes || [])[0] || {}).url || '';
+    if (firstEp && !/\.(m3u8|mp4|flv|webm|mkv)(\?|$)/i.test(firstEp)) {
+      const w = el('span', 'bps slow', '网页地址');
+      w.title = '这个站给的是它自己的播放页，不是视频直链，本程序解不出来';
+      tab.append(w);
+    }
     tab.onclick = () => {
       $$('.line-tabs .chip', lineRow).forEach((x) => x.classList.remove('active'));
       tab.classList.add('active');
@@ -2055,6 +2068,17 @@ async function openDetail(site, it, opt) {
     lineTabs.push(tab);
     lineRow.append(tab);
   });
+
+  // 整站只给网页播放页的（qq/优酷/B站/爱奇艺那种播放页），进来就说清楚，别等点了才报错
+  const srcIsWeb = (s) => {
+    const u = (((s.episodes || [])[0] || {}).url) || '';
+    return !!u && !/\.(m3u8|mp4|flv|webm|mkv)(\?|$)/i.test(u);
+  };
+  if (d.sources.length && d.sources.every(srcIsWeb)) {
+    const tip = el('div', 'muted', '这个站只提供网页播放页（腾讯/优酷/B站这类页面的地址），程序解不出视频直链。点下面的「全部线路」可以换其他站的同名片源。');
+    tip.style.margin = '6px 0 0';
+    lineRow.parentNode.insertBefore(tip, lineRow.nextSibling);
+  }
 
   // 切线路但保留集数与进度
   const switchTo = (si, resumeT, epIdx) => {
@@ -2147,6 +2171,9 @@ async function openDetail(site, it, opt) {
   // 「测线路速度」：手动测速，只在本站各线路标签上标速度，绝不自动切换或跳转
   S.bpsOf = {};
   const lineTabsSafe = () => (typeof lineTabs !== 'undefined' && lineTabs ? lineTabs : []);
+  // 测速失败的原因翻成人话，比一律写“连不上”有用得多
+  const REASON_TAG = { web: '网页地址', notm3u8: '非m3u8', dns: '域名失效', reset: '连接被重置', refused: '拒绝连接', timeout: '超时', http4xx: '拒绝访问' };
+  const reasonTag = (r) => REASON_TAG[r] || '连不上';
   const paintBps = (rows) => {
     const tabs = lineTabsSafe();
     rows.forEach((r) => {
@@ -2160,7 +2187,8 @@ async function openDetail(site, it, opt) {
           (r.bps >= 1 ? '快 ' : (r.bps >= 0.4 ? '' : '慢 ')) + r.bps.toFixed(1) + 'M'));
       } else {
         S.bpsOf[r.si] = -1;
-        tab.append(el('span', 'bps slow', '连不上'));
+        tab.append(el('span', 'bps slow', reasonTag(r.reason)));
+        tab.title = r.error || '';
       }
     });
   };
@@ -2180,11 +2208,15 @@ async function openDetail(site, it, opt) {
       if (S.view !== 'detail') return;
       const rows = entries.map((x) => {
         const r = (res || []).find((y) => String(y.key) === String(x.si)) || {};
-        return { si: x.si, flag: x.flag, ok: !!(r.ok && r.bps > 0), bps: r.bps || 0 };
+        return { si: x.si, flag: x.flag, ok: !!(r.ok && r.bps > 0), bps: r.bps || 0, reason: r.reason, error: r.error };
       });
       paintBps(rows);
       const okOnes = rows.filter((r) => r.ok).sort((a, b) => b.bps - a.bps);
-      if (!okOnes.length) { toast('所有线路都连不上，稍后再试', 3500); return; }
+      if (!okOnes.length) {
+        const why = [...new Set(rows.map((r) => reasonTag(r.reason)))].join('、');
+        toast('本站 ' + rows.length + ' 条线路都不可用（' + why + '）。点下面的「全部线路」换个站试试', 5000);
+        return;
+      }
       const best = okOnes[0];
       toast('测速完成：' + okOnes.length + '/' + rows.length + ' 条可用，最快是「' + best.flag + '」' + best.bps.toFixed(1) + 'M。点该线路即可切换，不会自动跳', 6000);
     } catch (e) {
@@ -2216,7 +2248,9 @@ async function openDetail(site, it, opt) {
       const b = el('button', 'btn all-line-item');
       const nameEl = el('span', 'all-line-name', (x.isCur ? '★ 本站 ' : '') + x.siteName + ' · ' + x.flag);
       const sp = el('span', 'all-line-speed');
-      if (x.bps == null) sp.textContent = '未测';
+      if (x.web) { sp.textContent = '网页地址'; sp.classList.add('slow'); sp.title = '这条线路给的是网页播放页，不是视频直链，程序解不出来'; }
+      else if (x.reason) { sp.textContent = reasonTag(x.reason); sp.classList.add('slow'); sp.title = x.error || ''; }
+      else if (x.bps == null) sp.textContent = '未测';
       else if (x.bps > 0) {
         sp.textContent = (x.bps >= 1 ? '快 ' : '慢 ') + x.bps.toFixed(1) + 'M';
         sp.classList.add(x.bps >= 1 ? 'fast' : (x.bps >= 0.4 ? 'mid' : 'slow'));
@@ -2224,6 +2258,7 @@ async function openDetail(site, it, opt) {
       b.append(nameEl, sp);
       b.onclick = () => {
         const t = video.currentTime || 0;
+        if (x.web) { toast('这条是「' + x.siteName + '」的网页播放页，不是视频直链，程序解不出来。换别的线路吧', 4500); return; }
         if (x.isCur) {
           switchTo(x.lineIdx, t, curEpIdx);
           setStatus('已切到本站线路「' + x.flag + '」');
@@ -2240,7 +2275,7 @@ async function openDetail(site, it, opt) {
     d.sources.forEach((s, si) => {
       const eps = s.episodes || [];
       const ep = eps[Math.min(curEpIdx, eps.length - 1)] || eps[0];
-      if (ep && ep.url) rows.push({ site, siteName: site.name, it, lineIdx: si, flag: s.flag, url: ep.url, isCur: true, bps: null });
+      if (ep && ep.url) rows.push({ site, siteName: site.name, it, lineIdx: si, flag: s.flag, url: ep.url, isCur: true, bps: null, web: !/\.(m3u8|mp4|flv|webm|mkv)(\?|$)/i.test(ep.url) });
     });
     try {
       const hits = await findAlt(d.name, site.key);
@@ -2286,6 +2321,9 @@ async function openDetail(site, it, opt) {
       allRows.forEach((x, i) => {
         const r = (res || []).find((y) => String(y.key) === String(i)) || {};
         x.bps = (r.ok && r.bps > 0) ? r.bps : -1;
+        x.reason = r.reason;
+        x.error = r.error;
+        if (r.ok && !x.web) x.web = false;
       });
       allRows.sort((a, b) => (b.bps > 0 ? b.bps : -1) - (a.bps > 0 ? a.bps : -1));
       paintAll(allRows);
