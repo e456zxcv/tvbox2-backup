@@ -950,14 +950,22 @@ function loadThumbs() {
   const PAD = 600;
   const box = view.getBoundingClientRect();
   const minY = box.top - PAD, maxY = box.bottom + PAD;
-  let n = 0;
+  // 按离视口中心远近排队：正在看的那几张先发，下面的依次补，
+  // 免得浏览器把它们全塞进队列里随机先后出来，一会儿一块一会儿一块。
+  const mid = (box.top + box.bottom) / 2;
+  const cands = [];
   for (const img of view.querySelectorAll('img[data-src]')) {
-    if (n >= 40) break;                       // 每次最多补 40 张，免得一帧解码几十张大图
     const r = img.getBoundingClientRect();
     if (!r.height || r.bottom < minY || r.top > maxY) continue;
-    const src = img.dataset.src;
-    delete img.dataset.src;
-    img.src = src;
+    cands.push({ img, d: Math.abs((r.top + r.bottom) / 2 - mid) });
+  }
+  cands.sort((a, b) => a.d - b.d);
+  let n = 0;
+  for (const c of cands) {
+    if (n >= 40) break;                       // 每次最多补 40 张，免得一帧解码几十张大图
+    const src = c.img.dataset.src;
+    delete c.img.dataset.src;
+    c.img.src = src;
     n += 1;
   }
 }

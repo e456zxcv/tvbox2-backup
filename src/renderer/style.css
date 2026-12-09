@@ -368,8 +368,9 @@ input::placeholder { color: var(--muted); opacity: .75; }
   transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
 }
 .movie:hover .thumb { transform: translateY(-4px); box-shadow: var(--shadow-lift); border-color: var(--line2); }
-.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; animation: thumbIn .16s ease both; }
 .thumb canvas.thumbcv { width: 100%; height: 100%; object-fit: cover; display: block; }
+@keyframes thumbIn { from { opacity: 0; } to { opacity: 1; } }
 .thumb .ph { color: var(--ph); font-size: 30px; }
 .thumb .tag {
   position: absolute; left: 8px; bottom: 8px;

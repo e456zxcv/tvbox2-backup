@@ -794,6 +794,22 @@ app.whenReady().then(() => {
     });
   } catch (e) { /* ignore */ }
 
+  // 图床普遍只给 Cache-Control: max-age=0，等于每次进页面都要回源验一次。
+  // 私享那个图床单张就要 1~2 秒，一屏二十张挤在一起等，就成了“有的快有的慢”。
+  // 这里把图片响应的缓存拉到 7 天，第二次进同一个页直接读本地缓存。
+  try {
+    session.defaultSession.webRequest.onHeadersReceived({ urls: ['*://*/*'] }, (details, cb) => {
+      const h = details.responseHeaders;
+      try {
+        if (details.resourceType === 'image' && h) {
+          for (const k of Object.keys(h)) if (k.toLowerCase() === 'cache-control') delete h[k];
+          h['Cache-Control'] = ['public, max-age=604800, immutable'];
+        }
+      } catch (e) { /* ignore */ }
+      cb({ responseHeaders: h });
+    });
+  } catch (e) { /* ignore */ }
+
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
