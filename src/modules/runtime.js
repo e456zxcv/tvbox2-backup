@@ -43,8 +43,8 @@ function curlRequest(opt) {
   if (o.follow !== false) args.push('-L', '--max-redirs', '6');
   if (PROXY) {
     args.push('-x', PROXY);
-    args.push('--connect-timeout', '5');
-    args.push('--retry', '2', '--retry-all-errors', '--retry-delay', '0');
+    args.push('--connect-timeout', '3');
+    args.push('--retry', '3', '--retry-all-errors', '--retry-delay', '0');
   }
   const method = String(o.method || 'GET').toUpperCase();
   if (method !== 'GET') args.push('-X', method);
@@ -102,6 +102,30 @@ const toBuf = (x) => {
   return Buffer.from(String(x), 'utf8');
 };
 const toU8 = (buf) => new Uint8Array(buf);
+
+/* 兼容 guoapp 系的节点树写法：模块里按 node.tag / node.attrs / node.children / node.text 取值，
+   linkedom 的元素对象没有这几个属性，解析完顺手补上，两种用法（DOM 选择器 / 手写遍历）都能走 */
+function annotateDom(doc) {
+  const seen = new Set();
+  const walk = (el) => {
+    if (!el || el.nodeType !== 1 || seen.has(el)) return;
+    seen.add(el);
+    try {
+      const attrs = {};
+      if (el.attributes) for (const a of el.attributes) attrs[a.name] = a.value;
+      let own = '';
+      if (el.childNodes && el.childNodes.length) {
+        for (const n of el.childNodes) if (n.nodeType === 3) own += n.textContent || '';
+      }
+      if (!('tag' in el)) Object.defineProperty(el, 'tag', { value: String(el.tagName || '').toLowerCase(), configurable: true });
+      if (!('attrs' in el)) Object.defineProperty(el, 'attrs', { value: attrs, configurable: true });
+      if (!('text' in el)) Object.defineProperty(el, 'text', { value: own, configurable: true });
+    } catch (e) { /* 个别节点补不上就跳过 */ }
+    if (el.children) for (const c of el.children) walk(c);
+  };
+  walk(doc && (doc.documentElement || doc));
+  return doc;
+}
 
 /* ---------------- 单个模块 ---------------- */
 class ModuleBox {
@@ -213,7 +237,7 @@ class ModuleBox {
 
       parseHtml: (html) => {
         if (!parseHTML) throw new Error('缺少 HTML 解析器（linkedom 未安装）');
-        try { return parseHTML(String(html || '')).document; } catch (e) { throw new Error('HTML 解析失败：' + e.message); }
+        try { return annotateDom(parseHTML(String(html || '')).document); } catch (e) { throw new Error('HTML 解析失败：' + e.message); }
       },
       parseUrl: (u) => asUrl(u),
       resolveUrl: (base, ref) => {
