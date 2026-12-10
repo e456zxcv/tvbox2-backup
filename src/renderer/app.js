@@ -2670,6 +2670,36 @@ function renderSettings(fromNav) {
   backBtnTop.onclick = () => navBack();
   topBar.append(backBtnTop);
   view.append(topBar);
+
+  /* 代理开关：设置页最上面这个小控制单元，点一下立即保存并生效，
+     不用滚到下面改地址再点「保存并应用」。地址还是用下面那块里存着的。 */
+  const pxQuick = el('div', 'theme-box');
+  const pxQSw = el('label', 'switch');
+  const pxQCb = el('input'); pxQCb.type = 'checkbox';
+  pxQSw.append(pxQCb, document.createTextNode('代理'));
+  const pxQStat = el('div', 'loading', '正在读取…');
+  pxQuick.append(pxQSw, pxQStat);
+  view.append(pxQuick);
+  let pxQSaved = '';
+  const paintQuick = (r) => {
+    pxQCb.checked = !!(r && r.on);
+    pxQSaved = (r && r.proxy) || '';
+    pxQStat.textContent = r && r.on
+      ? ('已开启 · ' + (r.proxy || '地址还空着，去下面那块填'))
+      : ('已关闭 · 模块全部直连' + (pxQSaved ? ('（地址仍记着 ' + pxQSaved + '）') : ''));
+  };
+  api.modProxyGet().then((r) => { if (r && r.ok) paintQuick(r); else pxQStat.textContent = '读取代理设置失败'; });
+  pxQCb.onchange = async () => {
+    const want = pxQCb.checked;
+    if (want && !pxQSaved) { pxQCb.checked = false; toast('先把下面的代理地址填上，再开这个开关', 4000); return; }
+    pxQCb.disabled = true;
+    const r = await api.modProxySet({ on: want, proxy: pxQSaved });
+    pxQCb.disabled = false;
+    if (!r || !r.ok) { pxQCb.checked = !want; toast((r && r.error) || '切换失败', 4000); return; }
+    paintQuick(r);
+    toast(want ? '代理已开，模块线程按新设置重开' : '代理已关，模块改回直连', 3000);
+  };
+
   view.append(el('div', 'section-title', '界面主题'));
   const themeBox = el('div', 'theme-box');
   const themeLab = el('label', '', '配色');
@@ -2725,6 +2755,7 @@ function renderSettings(fromNav) {
     pxSave.disabled = false; pxSave.textContent = '保存并应用';
     if (!r || !r.ok) { toast((r && r.error) || '保存失败', 4000); pxStat.textContent = '没保存上：' + ((r && r.error) || '未知原因'); return; }
     paintProxy({ ok: true, on: r.on, proxy: r.proxy, count: (await api.modProxyGet()).count });
+    paintQuick({ ok: true, on: r.on, proxy: r.proxy });   // 顶部小开关跟着同步，别两处显示打架
     toast(r.on ? '已开启代理，模块线程按新设置重开' : '已关闭代理，模块改回直连', 3500);
   };
   pxTest.onclick = async () => {
