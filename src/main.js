@@ -5,9 +5,7 @@ const http = require('http');
 const https = require('https');
 const zlib = require('zlib');
 const { URL, resolve: resolveUrl } = require('url');
-const { execFile, execFileSync } = require('child_process');
-// 模块运行时和代理测试都用系统自带的 curl
-const CURL_EXE = () => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'curl.exe');
+const { execFile } = require('child_process');
 
 // ---------- 便携化：数据目录放在 exe 同级 data 下 ----------
 const exeDir = path.dirname(app.getPath('exe'));
@@ -17,217 +15,6 @@ try { app.setPath('userData', DATA_DIR); } catch (e) { /* ignore */ }
 try { app.setPath('sessionData', DATA_DIR); } catch (e) { /* ignore */ }
 
 const CFG_PATH = path.join(DATA_DIR, 'config.json');
-
-// ---------- guoapp 模块兼容层 ----------
-// 模块放在 data\modules\<id>\{manifest.json,main.js}，每个模块在界面上单独成一个大类。
-// 首次启动时如果这个目录还是空的，就试着从本机已下载的 guoapp 里拷一份过来。
-const MOD_DIR = path.join(DATA_DIR, 'modules');
-const MOD_STATE_DIR = path.join(DATA_DIR, 'modstate');
-const { Worker } = require('worker_threads');
-
-function copyDirAll(src, dst) {
-  fs.mkdirSync(dst, { recursive: true });
-  for (const d of fs.readdirSync(src, { withFileTypes: true })) {
-    const s = path.join(src, d.name);
-    const t = path.join(dst, d.name);
-    if (d.isDirectory()) copyDirAll(s, t);
-    else if (d.isFile()) fs.copyFileSync(s, t);
-  }
-}
-
-function bootstrapModules() {
-  try {
-    if (fs.existsSync(MOD_DIR) && fs.readdirSync(MOD_DIR).length > 0) return;
-    let srcCfg = '';
-    try { srcCfg = (JSON.parse(fs.readFileSync(CFG_PATH, 'utf8')).modules || {}).src || ''; } catch (e) { /* 没配置 */ }
-    const cands = [
-      srcCfg,
-      'C:\\Users\\Administrator\\Desktop\\guoapp-2.0.6+118-windows-x64\\userdata\\modules',
-      path.join(exeDir, 'modules'),
-    ].filter(Boolean);
-    for (const c of cands) {
-      if (!fs.existsSync(c)) continue;
-      fs.mkdirSync(MOD_DIR, { recursive: true });
-      let n = 0;
-      for (const d of fs.readdirSync(c, { withFileTypes: true })) {
-        if (!d.isDirectory()) continue;
-        if (!fs.existsSync(path.join(c, d.name, 'manifest.json'))) continue;
-        copyDirAll(path.join(c, d.name), path.join(MOD_DIR, d.name));
-        n += 1;
-      }
-      if (n) { console.log('已从 ' + c + ' 导入 ' + n + ' 个模块'); return; }
-    }
-  } catch (e) { console.log('模块导入失败：' + e.message); }
-}
-
-// 只读 manifest 不执行代码，配置阶段用它列模块
-function scanModules() {
-  let dirs = [];
-  try { dirs = fs.readdirSync(MOD_DIR, { withFileTypes: true }); } catch (e) { return []; }
-  const out = [];
-  for (const d of dirs) {
-    if (!d.isDirectory()) continue;
-    const mf = path.join(MOD_DIR, d.name, 'manifest.json');
-    if (!fs.existsSync(mf) || !fs.existsSync(path.join(MOD_DIR, d.name, 'main.js'))) continue;
-    try {
-      const m = JSON.parse(fs.readFileSync(mf, 'utf8'));
-      out.push({ id: m.id || d.name, name: m.name || d.name, adult: m.adult === true, description: m.description || '' });
-    } catch (e) { /* 坏模块跳过 */ }
-  }
-  out.sort((a, b) => a.name.localeCompare(b.name, 'zh'));
-  return out;
-}
-
-/**
- * 模块工作线程池
- * 模块里的请求是同步阻塞的（curl），必须放在独立线程里，否则整个界面会卡死。
- */
-class ModulePool {
-  constructor(size) {
-    this.size = Math.max(1, size | 0);
-    this.workers = [];
-    this.pending = new Map();
-    this.seq = 0;
-    this.rr = 0;
-    this.stopped = false;
-    for (let i = 0; i < this.size; i++) this.spawn(i);
-  }
-  spawn(idx) {
-    let w;
-    const pc = readProxyCfg();
-    const proxy = pc.on ? pc.proxy : '';
-    if (!global.__modProxyLogged) { console.log('[mod] 线程代理 = ' + (proxy || '直连')); global.__modProxyLogged = true; }
-    try {
-      w = new Worker(path.join(__dirname, 'modules', 'worker.js'), {
-        workerData: { modulesDir: MOD_DIR, stateDir: MOD_STATE_DIR, proxy },
-      });
-    } catch (e) { return; }
-    w.on('message', (m) => {
-      const p = this.pending.get(m && m.rid);
-      if (!p) return;
-      this.pending.delete(m.rid);
-      clearTimeout(p.timer);
-      if (m.ok) p.resolve(m.data); else p.reject(new Error(m.error || '模块出错'));
-    });
-    w.on('error', () => { /* 线程内异常由 exit 处理 */ });
-    w.on('exit', () => {
-      this.workers[idx] = null;
-      if (!this.stopped) setTimeout(() => this.spawn(idx), 500);
-    });
-    this.workers[idx] = w;
-  }
-  request(op, args, timeoutMs) {
-    const live = this.workers.filter(Boolean);
-    if (!live.length) return Promise.reject(new Error('模块线程还没起来'));
-    const w = live[this.rr++ % live.length];
-    const rid = ++this.seq;
-    // 分类/列表给 45 秒，取流给 60 秒；个别模块会一路重试到两分钟，不能让它拖死队列
-    const limit = Math.max(5000, timeoutMs || (op === 'resolve' ? 60000 : 45000));
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(rid);
-        reject(new Error('模块处理超时'));
-      }, limit);
-      this.pending.set(rid, { resolve, reject, timer });
-      try { w.postMessage({ rid, op, args }); } catch (e) {
-        clearTimeout(timer);
-        this.pending.delete(rid);
-        reject(e);
-      }
-    });
-  }
-  stop() {
-    this.stopped = true;
-    for (const w of this.workers) { try { if (w) w.terminate(); } catch (e) { /* ignore */ } }
-  }
-  // 改了代理设置得让线程按新参数重开（proxy 是启动时读进 worker 的）
-  recycle() {
-    for (const w of this.workers) {
-      if (!w) continue;
-      try { w.removeAllListeners('exit'); w.removeAllListeners('message'); w.terminate(); } catch (e) { /* ignore */ }
-    }
-    this.workers = [];
-    for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error('代理设置已变更，请求重来')); }
-    this.pending.clear();
-    for (let i = 0; i < this.size; i++) this.spawn(i);
-  }
-}
-
-// 模块代理配置：config.json 里的 modules { on, proxy }
-function readProxyCfg() {
-  let on = false;
-  let proxy = process.env.TVB2_MOD_PROXY || '';
-  try {
-    const mc = (JSON.parse(fs.readFileSync(CFG_PATH, 'utf8')).modules || {});
-    if (typeof mc.proxy === 'string' && mc.proxy.trim()) proxy = mc.proxy.trim();
-    if (mc.on === undefined) on = !!proxy; else on = mc.on !== false;
-  } catch (e) { on = !!proxy; }
-  return { on, proxy };
-}
-
-function writeProxyCfg(on, proxy) {
-  let cfg = {};
-  try { cfg = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8')); } catch (e) { cfg = {}; }
-  cfg.modules = Object.assign({}, cfg.modules, { on: !!on, proxy: String(proxy || '').trim() });
-  fs.mkdirSync(path.dirname(CFG_PATH), { recursive: true });
-  fs.writeFileSync(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-  return cfg.modules;
-}
-
-const MOD_POOL = new ModulePool(3);
-const MOD_CHAPTERS = new Map();   // chapterId -> { moduleId, dramaId, chapter }
-
-// 模块详情原始数据 → 渲染层用的 item（分集先挂占位地址，播放前再解析）
-function modItem(raw, mid, sourceId) {
-  const drama = (raw && raw.drama) || {};
-  const mf = scanModules().find((x) => x.id === mid);
-  const name = String(drama.title || drama.name || '');
-  const item = {
-    id: String(drama.sourceId != null ? drama.sourceId : sourceId),
-    name,
-    pic: String(drama.cover || drama.coverUrl || ''),
-    remarks: String(drama.remark || ''),
-    typeName: String(drama.categoryName || drama.channelName || ''),
-    year: String(drama.year || ''),
-    area: String(drama.area || ''),
-    score: '',
-    actor: String(drama.cast || drama.actors || ''),
-    content: String(drama.intro || drama.desc || ''),
-    sources: [],
-  };
-  const dramaId = drama.id || (mid + ':' + sourceId);
-  const chapters = (raw && raw.chapters) || [];
-  const episodes = [];
-  chapters.forEach((ch, i) => {
-    const cid = String(ch.id || (dramaId + ':' + i));
-    MOD_CHAPTERS.set(cid, { moduleId: mid, dramaId, chapter: ch });
-    episodes.push({ name: String(ch.title || ('第 ' + (i + 1) + ' 集')), url: 'tvb2mod://' + encodeURIComponent(cid) });
-  });
-  while (MOD_CHAPTERS.size > 4000) MOD_CHAPTERS.delete(MOD_CHAPTERS.keys().next().value);
-  if (episodes.length) item.sources = [{ flag: (mf && mf.name) || mid, episodes }];
-  return item;
-}
-
-// 把模块包装成站点：forceBucket = 模块名，天然是独立大类，不跟「私享」「暗格」混
-function installModuleSites(cfg) {
-  if (!cfg || !Array.isArray(cfg.sites)) return cfg;
-  cfg.sites = cfg.sites.filter((s) => s && s.kind !== 'module');
-  for (const m of scanModules()) {
-    cfg.sites.push({
-      key: 'mod:' + m.id,
-      name: m.name,
-      api: 'mod:' + m.id,
-      kind: 'module',
-      moduleId: m.id,
-      enabled: true,
-      searchable: true,
-      forceBucket: m.name,
-      adult: m.adult === true,
-      moduleDesc: m.description || '',
-    });
-  }
-  return cfg;
-}
 
 // 仓库里不带任何片源。本机若需要预置站点，把列表放在同目录的 sites.local.json
 // （该文件已写进 .gitignore，不会被推送），没有这个文件就是纯空壳、启动后自己添加。
@@ -290,18 +77,15 @@ function loadCfg() {
         fs.writeFileSync(CFG_PATH, JSON.stringify(fresh2, null, 2), 'utf8');
       } catch (e) { /* ignore */ }
     }
-    return installModuleSites(Object.assign({}, DEFAULT_CFG, cfg));
+    return Object.assign({}, DEFAULT_CFG, cfg);
   } catch (e) {
-    return installModuleSites(JSON.parse(JSON.stringify(DEFAULT_CFG)));
+    return JSON.parse(JSON.stringify(DEFAULT_CFG));
   }
 }
 
 function saveCfg(cfg) {
-  // 模块站点是每次启动按目录现算出来的，不写进配置文件，免得目录变了留下幽灵站点
-  const out = Object.assign({}, cfg);
-  if (Array.isArray(out.sites)) out.sites = out.sites.filter((s) => s && s.kind !== 'module');
   fs.mkdirSync(path.dirname(CFG_PATH), { recursive: true });
-  fs.writeFileSync(CFG_PATH, JSON.stringify(out, null, 2), 'utf8');
+  fs.writeFileSync(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
   return true;
 }
 
@@ -572,94 +356,8 @@ ipcMain.handle('cfg:pinHash', async (_e, { pin, salt }) => {
   return crypto.createHash('sha256').update(String(salt) + ':' + String(pin) + ':tvbox2').digest('hex');
 });
 
-function modFail(e) {
-  return { ok: false, error: String((e && e.message) || e || '模块出错') };
-}
-
-// 模块站点在配置里的 api 写成 mod:<id>，这里统一认出来
-function moduleIdOf(q) {
-  if (!q) return '';
-  if (q.moduleId) return String(q.moduleId);
-  const api = String(q.api || '');
-  return api.startsWith('mod:') ? api.slice(4) : '';
-}
-
-ipcMain.handle('mod:list', async () => {
-  try { return { ok: true, list: scanModules() }; } catch (e) { return modFail(e); }
-});
-
-ipcMain.handle('app:info', async () => ({ dataDir: DATA_DIR, version: app.getVersion() }));
-
-ipcMain.handle('mod:proxy:get', async () => {
-  const pc = readProxyCfg();
-  return { ok: true, on: pc.on, proxy: pc.proxy, count: scanModules().length };
-});
-
-ipcMain.handle('mod:proxy:set', async (_e, o) => {
-  try {
-    const on = !!(o && o.on);
-    const proxy = String((o && o.proxy) || '').trim();
-    if (on && proxy && !/^[a-z0-9]+:\/\//i.test(proxy)) return { ok: false, error: '代理地址要带协议，例如 http://127.0.0.1:2080 或 socks5://127.0.0.1:1080' };
-    writeProxyCfg(on, proxy);
-    MOD_POOL.recycle();
-    return { ok: true, on, proxy };
-  } catch (e) { return modFail(e); }
-});
-
-// 用一个被墙的地址试一下：能通说明代理可用（返回状态码和耗时）
-ipcMain.handle('mod:proxy:test', async (_e, o) => {
-  const raw = String((o && o.proxy) || '').trim();
-  const targets = ['https://www.google.com/generate_204', 'https://hanime1.me/'];
-  const probe = (url, useProxy) => {
-    const args = ['-sS', '-o', '-', '-w', '%{http_code}|%{time_total}', '-m', '12', '--connect-timeout', '8', url];
-    if (useProxy && raw) args.unshift('-x', raw);
-    try {
-      const txt = String(execFileSync(CURL_EXE(), args, { timeout: 15000, windowsHide: true, encoding: 'utf8' }) || '').trim();
-      const tail = txt.slice(-40).split('|');
-      const code = parseInt(tail[tail.length - 2] || '0', 10) || 0;
-      const sec = parseFloat(tail[tail.length - 1] || '0') || 0;
-      return { ok: code > 0 && code < 500, code, sec };
-    } catch (e) {
-      // curl 自己的报错比 execFileSync 那句「Command failed: ...」有用得多
-      let msg = '';
-      try { msg = String((e.stderr && e.stderr.toString()) || '').trim().split('\n').pop(); } catch (x) { /* ignore */ }
-      if (!msg) msg = String((e && e.message) || e);
-      msg = msg.replace(/^curl:\s*\(\d+\)\s*/, '');
-      return { ok: false, code: 0, sec: 0, error: msg.slice(0, 90) };
-    }
-  };
-  const direct = probe(targets[0], false);
-  if (!raw) return { ok: false, error: '还没填代理地址', direct };
-  const viaProxy = probe(targets[0], true);
-  if (!viaProxy.ok) {
-    const alt = probe(targets[1], true);
-    if (!alt.ok) return { ok: false, error: '代理连不通（' + (viaProxy.error || ('状态码 ' + viaProxy.code)) + '）', direct, viaProxy };
-    return { ok: true, direct, viaProxy: alt };
-  }
-  return { ok: true, direct, viaProxy };
-});
-
-ipcMain.handle('mod:resolve', async (_e, { chapterId }) => {
-  try {
-    const hit = MOD_CHAPTERS.get(String(chapterId || ''));
-    if (!hit) return { ok: false, error: '章节信息已失效，请重新进入详情页' };
-    const r = await MOD_POOL.request('resolve', { moduleId: hit.moduleId, dramaId: hit.dramaId, chapter: hit.chapter });
-    return { ok: true, url: r.url, referer: r.referer };
-  } catch (e) { return modFail(e); }
-});
-
-// 站点请求转发：api 以 mod: 开头的走模块运行时，其余还是苹果 CMS 那套
-ipcMain.handle('cms:cates', async (_e, req) => {
-  const q = req || {};
+ipcMain.handle('cms:cates', async (_e, { api }) => {
   const t0 = Date.now();
-  const mid = moduleIdOf(q);
-  if (mid) {
-    try {
-      const classes = await MOD_POOL.request('cates', { moduleId: mid });
-      return { ok: true, classes, total: 0, ms: Date.now() - t0 };
-    } catch (e) { return Object.assign(modFail(e), { ms: Date.now() - t0 }); }
-  }
-  const api = q.api;
   try {
     const res = await cmdRetry(api, { ac: 'list' });
     const j = toJson(res);
@@ -671,17 +369,8 @@ ipcMain.handle('cms:cates', async (_e, req) => {
   }
 });
 
-ipcMain.handle('cms:page', async (_e, req) => {
-  const q = req || {};
+ipcMain.handle('cms:page', async (_e, { api, typeId, page, wd }) => {
   const t0 = Date.now();
-  const mid = moduleIdOf(q);
-  if (mid) {
-    try {
-      const r = await MOD_POOL.request('page', { moduleId: mid, opts: q });
-      return Object.assign({ ms: Date.now() - t0, ok: true }, r);
-    } catch (e) { return Object.assign(modFail(e), { ms: Date.now() - t0 }); }
-  }
-  const { api, typeId, page, wd } = q;
   try {
     const params = { ac: 'detail', pg: String(page || 1) };
     if (typeId) params.t = String(typeId);
@@ -702,16 +391,7 @@ ipcMain.handle('cms:page', async (_e, req) => {
   }
 });
 
-ipcMain.handle('cms:detail', async (_e, req) => {
-  const q = req || {};
-  const mid = moduleIdOf(q);
-  if (mid) {
-    try {
-      const raw = await MOD_POOL.request('detailRaw', { moduleId: mid, sourceId: q.id });
-      return { ok: true, item: modItem(raw, mid, q.id) };
-    } catch (e) { return modFail(e); }
-  }
-  const { api, id } = q;
+ipcMain.handle('cms:detail', async (_e, { api, id }) => {
   try {
     const hit = DETAIL_CACHE.get(api + '|' + String(id));
     if (hit && hit.sources && hit.sources.length) return { ok: true, item: hit, cached: true };
@@ -851,7 +531,7 @@ function aidxBuild(win, opts = {}) {
   aidxLoad();
   let cfg;
   try { cfg = loadCfg(); } catch (e) { cfg = DEFAULT_CFG; }
-  const sites = (cfg.sites || []).filter((s) => s.enabled !== false && s.api && s.kind !== 'module');
+  const sites = (cfg.sites || []).filter((s) => s.enabled !== false && s.api);
   const pagesPerSite = Math.max(20, Math.min(3000, Number(opts.pagesPerSite) || 200));
   const restart = !!opts.restart;
   const job = { stop: false };
@@ -1101,69 +781,7 @@ function createWindow() {
   Menu.setApplicationMenu(null);
   win.once('ready-to-show', () => win.show());
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  if (process.env.TVB2_SMOKE) smokeCheck(win);
   return win;
-}
-
-// 开发自测：TVB2_SMOKE=1 npm start，等模块分类出来、点开一个大类看有没有卡片，然后退出
-function smokeCheck(win) {
-  const out = [];
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const js = (code) => win.webContents.executeJavaScript(code);
-  win.webContents.on('console-message', (_e, level, message) => { if (level >= 2) console.log('RENDERER[' + level + '] ' + message); });
-  win.webContents.once('did-finish-load', async () => {
-    try {
-      let nav = [];
-      for (let i = 0; i < 60; i++) {
-        await wait(3000);
-        nav = JSON.parse(await js('JSON.stringify(Array.from(document.querySelectorAll(".nav-item")).map(function(e){return e.textContent.trim();}))'));
-        // 等模块分类基本同步完：既要有鬼片，也要有需代理的剧果（取不到就一直等到 3 分钟）
-        if (nav.indexOf('剧果') >= 0) break;
-      }
-      out.push('顶栏 ' + JSON.stringify(nav));
-      const clicked = await js('(function(){ var el = Array.from(document.querySelectorAll(".nav-item")).filter(function(e){return e.textContent.trim()==="鬼片";})[0]; if(!el) return "没找到鬼片"; el.click(); return "已点开"; })()');
-      out.push('点开模块大类 ' + clicked);
-      await wait(20000);
-      const view = await js('JSON.stringify({ cards: document.querySelectorAll(".movie").length, sub: Array.from(document.querySelectorAll(".sub-title, .chip")).slice(0,6).map(function(e){return e.textContent.trim();}), empty: Array.from(document.querySelectorAll(".empty")).map(function(e){return e.textContent.trim();}).slice(0,2) })');
-      out.push('列表 ' + view);
-      const scrollInfo = await js('(function(){ var n = document.querySelector(".sidebar .nav"); if (!n) return "没有 nav"; var cs = getComputedStyle(n); return JSON.stringify({ 条目: n.children.length, 可视高: n.clientHeight, 内容高: n.scrollHeight, 可滚: n.scrollHeight > n.clientHeight + 1, overflow: cs.overflowY, 条宽: cs.scrollbarWidth || "(webkit)" }); })()');
-      out.push('侧栏滚动 ' + scrollInfo);
-      const play = await js('(async function(){ var r = {}; try { var p = await window.api.page({ api: "mod:guipian", page: 1, typeId: "3" }); var it = p.items[0]; r.片名 = it.name; var d = await window.api.detail("mod:guipian", it.id); r.详情 = d.ok ? (d.item.name + " / " + (d.item.sources[0] || {}).episodes.length + "集") : ("失败:" + d.error); if (d.ok && d.item.sources.length) { var ep = d.item.sources[0].episodes[0]; var u = decodeURIComponent(ep.url.replace("tvb2mod://", "")); var v = await window.api.modResolve(u); r.取流 = v.ok ? v.url.slice(0, 70) : ("失败:" + v.error); } } catch(e) { r.异常 = e.message; } return JSON.stringify(r, null, 0); })()');
-      out.push('播放链路 ' + play);
-      const probe = await js('(async function(){ var t = Date.now(); var r = await window.api.cates({ api: "mod:huangju" }); return JSON.stringify({ ok: r.ok, 类: (r.classes || []).length, 秒: Math.round((Date.now() - t) / 1000) }); })()');
-      out.push('直测剧果(经主进程) ' + probe);
-      // 代理设置：接口读得到、测试能给出结论即可（本机代理没开时应当明确报连不通）
-      const px = await js('(async function(){ var g = await window.api.modProxyGet(); var t = await window.api.modProxyTest({ proxy: "http://127.0.0.1:2080" }); return JSON.stringify({ 读: g, 测: { ok: t.ok, code: (t.viaProxy || {}).code || 0, err: t.error || "" } }); })()');
-      out.push('代理接口 ' + px);
-      const st = await js('(function(){ var b = document.querySelector("#btn-settings"); if(!b) return "没有设置按钮"; b.click(); return "已进设置"; })()');
-      await wait(2500);
-      out.push('设置页 ' + st + ' / 有模块代理块: ' + await js('(function(){ var v = document.querySelector("#view"); return v && v.innerText.indexOf("模块代理") >= 0 ? "是" : "否"; })()'));
-      try {
-        const sset = await win.webContents.capturePage();
-        fs.writeFileSync(path.join(DATA_DIR, 'smoke-shot-settings.png'), sset.toPNG());
-        await wait(700);
-        const sset2 = await win.webContents.capturePage();
-        fs.writeFileSync(path.join(DATA_DIR, 'smoke-shot-settings.png'), sset2.toPNG());
-      } catch (e) { /* ignore */ }
-    } catch (e) { out.push('自检异常：' + e.message); }
-    try {
-      // 窗口压矮一点，让侧栏必然超出高度，顺便验一下滚动是不是真的能动
-      win.setSize(1180, 560);
-      await wait(1200);
-      const scrollTest = await js('(function(){ var n = document.querySelector(".sidebar .nav"); if(!n) return "没有 nav"; var before = n.scrollTop; n.scrollTop = 300; var after = n.scrollTop; n.scrollTop = before; return JSON.stringify({ 条目: n.children.length, 可视高: n.clientHeight, 内容高: n.scrollHeight, 设300后: after, 能滚: n.scrollHeight > n.clientHeight + 1 && after > 0 }); })()');
-      out.push('侧栏滚动 ' + scrollTest);
-      const shot = await win.webContents.capturePage();
-      fs.writeFileSync(path.join(DATA_DIR, 'smoke-shot.png'), shot.toPNG());
-      const navShot = await win.webContents.capturePage({ x: 0, y: 0, width: 240, height: 560 });
-      fs.writeFileSync(path.join(DATA_DIR, 'smoke-shot-nav.png'), navShot.toPNG());
-      out.push('截图 ' + path.join(DATA_DIR, 'smoke-shot.png'));
-    } catch (e) { out.push('截图失败：' + e.message); }
-    console.log('===== SMOKE =====');
-    for (const line of out) console.log(line);
-    try { fs.writeFileSync(path.join(DATA_DIR, 'smoke.log'), out.join('\n'), 'utf8'); } catch (e) { /* ignore */ }
-    console.log('===== SMOKE END =====');
-    app.quit();
-  });
 }
 
 // 常见图床 / 海报域名的防盗链要求，命中就给对应的 Referer
@@ -1261,16 +879,6 @@ function picGet(u) {
   return new Promise((resolve) => { picQueue.push({ url: u, resolve }); picDrain(); });
 }
 
-// 走代理抓二进制（封面这类）：Node 自带的 http 不会走 HTTP 代理，交给 curl
-function curlFetchBuf(url, proxy) {
-  try {
-    const out = execFileSync(CURL_EXE(), ['-sS', '-L', '-x', proxy, '-m', '25', '-A', UA, url], {
-      timeout: 30000, windowsHide: true, maxBuffer: 12 * 1024 * 1024,
-    });
-    return out && out.length ? out : null;
-  } catch (e) { return null; }
-}
-
 async function picGetOne(u) {
   const key = picKey(u);
   const file = path.join(PIC_CACHE, key);
@@ -1283,11 +891,6 @@ async function picGetOne(u) {
   // 2) 下载，失败再给一次机会（图床偶尔单个对象抽风）
   let buf = await picFetch(u, 0);
   if (!buf || !buf.length) {
-    // 墙外模块的封面直连必然失败，开了代理就用 curl 走一遍
-    const pc = readProxyCfg();
-    if (pc.on && pc.proxy) buf = curlFetchBuf(u, pc.proxy);
-  }
-  if (!buf || !buf.length) {
     await new Promise((r) => setTimeout(r, 1200));
     buf = await picFetch(u, 0);
   }
@@ -1299,7 +902,6 @@ async function picGetOne(u) {
 }
 
 app.whenReady().then(() => {
-  bootstrapModules();
   ipcMain.handle('pic:get', async (_e, url) => {
     try {
       if (!/^https?:\/\//i.test(String(url || ''))) return null;
@@ -1349,7 +951,6 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
-  try { MOD_POOL.stop(); } catch (e) { /* ignore */ }
   if (process.platform !== 'darwin') app.quit();
 });
 

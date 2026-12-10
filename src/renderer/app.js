@@ -33,18 +33,7 @@ const BUCKETS = [
   { name: '体育', re: /体育|赛事|足球|篮球|台球/ },
   { name: '少儿', re: /少儿|儿童|亲子|幼教|益智/ },
 ];
-const MOD_SCHEME = 'tvb2mod://';   // 模块分集的占位地址，播放前回主进程换真链
 const ORDER = ['电影', '福利', '私享', '暗格', '电视剧', '动漫', '综艺', '纪录片', '短剧', '体育', '少儿'];
-function moduleBuckets() {
-  const out = [];
-  for (const s of (S.cfg ? S.cfg.sites : [])) {
-    if (s && s.kind === 'module' && s.forceBucket && s.enabled !== false && out.indexOf(s.forceBucket) < 0) out.push(s.forceBucket);
-  }
-  return out;
-}
-function orderAll() {
-  return ORDER.concat(moduleBuckets().filter((n) => ORDER.indexOf(n) < 0));
-}
 const SUBS = {
   电影: [
     { name: '动作', re: /动作/ }, { name: '喜剧', re: /喜剧/ }, { name: '爱情', re: /爱情|言情/ },
@@ -272,56 +261,16 @@ async function boot() {
 }
 
 async function refreshCates(silent = true) {
-  const all = enabledSites();
-  // 模块站点的分类要现场解析页面，一个个来，先让界面能开，再慢慢补
-  const sites = all.filter((s) => s.kind !== 'module');
-  const mods = all.filter((s) => s.kind === 'module');
+  const sites = enabledSites();
   setStatus('正在同步 ' + sites.length + ' 个站点的分类…');
   await Promise.all(sites.map(async (s) => {
     const r = await api.cates(s.api);
-    // 一次超时不要把已经拿到的大类抹掉，否则顶栏会忽隐忽现
-    const old = S.catesOk[s.key];
-    if (!(r && r.ok) && old && old.ok) return;
     S.catesOk[s.key] = r;
   }));
   S.cats = buildCats();
   const bad = Object.entries(S.catesOk).filter(([, v]) => !v.ok);
   setStatus('分类就绪：' + sites.length + ' 个站点' + (bad.length ? ('，' + bad.length + ' 个不可用：' + bad.map(([k]) => (siteByKey(k) || {}).name || k).join('、') + '（' + (bad[0][1].error || '') + '）') : ''));
   if (!silent) renderHome();
-  if (mods.length) loadModuleCates(mods);
-}
-
-// 模块分类：串行同步，每出一个就补一次顶栏，不打断当前页面
-let modCatesBusy = false;
-async function loadModuleCates(mods) {
-  if (modCatesBusy) return;
-  modCatesBusy = true;
-  let done = 0;
-  const queue = mods.slice();
-  // 同时问三个（线程池就是 3 条），慢模块不至于把后面的一起堵死
-  const lane = async () => {
-    while (queue.length) {
-      const s = queue.shift();
-      try {
-        const r = await api.cates(s.api);
-        const old = S.catesOk[s.key];
-        S.catesOk[s.key] = (!(r && r.ok) && old && old.ok) ? old : r;
-      } catch (e) {
-        const old = S.catesOk[s.key];
-        if (!(old && old.ok)) S.catesOk[s.key] = { ok: false, error: String((e && e.message) || e) };
-      }
-      done += 1;
-      S.cats = buildCats();
-      if (S.view === 'home' || S.view === 'bucket') buildNav(null);
-      setStatus('模块分类同步中 ' + done + '/' + mods.length + '：' + s.name);
-    }
-  };
-  await Promise.all([lane(), lane(), lane()]);
-  modCatesBusy = false;
-  S.cats = buildCats();
-  if (S.view === 'home') { buildNav(null); renderHome(); }
-  const badMods = mods.filter((s) => !(S.catesOk[s.key] || {}).ok);
-  setStatus('模块分类已就绪 ' + (mods.length - badMods.length) + '/' + mods.length + (badMods.length ? '（' + badMods.map((s) => s.name).join('、') + ' 没连上）' : ''));
 }
 
 function buildCats() {
@@ -405,12 +354,9 @@ function buildNav(active) {
     nav.append(a);
   };
   add('首页', null);
-  const mods = moduleBuckets();
-  for (const name of orderAll()) {
+  for (const name of ORDER) {
     if (bucketHidden(name)) continue;
-    // 模块大类先全部列出来，分类慢就点进去等它自己补，不要因为没同步完就整块消失
-    const isMod = mods.indexOf(name) >= 0;
-    if (!isMod && S.cats && !S.cats.get(name)) continue;
+    if (S.cats && !S.cats.get(name)) continue;
     add(name, name);
   }
   updateResumeBtn();
@@ -514,7 +460,7 @@ let HERO_IDX = 0;
 
 async function homeItems(force) {
   if (!force && HOME_CACHE && Date.now() - HOME_CACHE.ts < 5 * 60 * 1000) return HOME_CACHE.items;
-  const sites = enabledSites().filter((s) => s.kind !== 'module');
+  const sites = enabledSites();
   const res = await Promise.all(sites.map(async (s) => ({ s, r: await api.page({ api: s.api, page: 1 }) })));
   const items = [];
   const seen = new Set();
@@ -758,14 +704,13 @@ async function renderHomeRows(inner) {
     rowMap.set(name, { row });
   };
   const paintAll = () => {
-    for (const name of orderAll()) {
+    for (const name of ORDER) {
       if (bucketHidden(name)) continue;
       if (name === '福利' || name === '私享' || name === '暗格') continue;   // 成人向内容只从顶栏分类进，首页不放行
-      if (moduleBuckets().indexOf(name) >= 0) continue;                     // 模块的大类只走顶栏，不占首页横排
       paintRow(name);
     }
     // 补出来的行要插回 ORDER 位置：按顺序 append 一遍即可
-    for (const name of orderAll()) {
+    for (const name of ORDER) {
       const r = rowMap.get(name);
       if (r) inner.append(r.row);
     }
@@ -841,7 +786,7 @@ function renderFavGrid(grid) {
 }
 
 async function loadLatest(grid) {
-  const sites = enabledSites().filter((s) => s.kind !== 'module');
+  const sites = enabledSites();
   const res = await Promise.all(sites.map(async (s) => ({ s, r: await api.page({ api: s.api, page: 1 }) })));
   clear(grid);
   const items = [];
@@ -866,13 +811,7 @@ function adultBlocked(it) {
   return ADULT_NAME_RE.test(String(it.name || ''));
 }
 // 成人模式开启时，整个「福利」大类连同入口一并隐藏
-function bucketHidden(name) {
-  if (!adultModeOn()) return false;
-  if (name === '福利' || name === '私享' || name === '暗格') return true;
-  // 模块自带 adult 标记的（missav、hanime1 这类），屏蔽时一并收起，免得别人一眼看到
-  const m = (S.cfg ? S.cfg.sites : []).find((s) => s && s.kind === 'module' && s.forceBucket === name);
-  return !!(m && m.adult);
-}
+function bucketHidden(name) { return adultModeOn() && (name === '福利' || name === '私享' || name === '暗格'); }
 
 // 体育大类里混着成人片（采集站把成人片塞进 UFC / 格斗 这类标签，分类名写的却是别的）。
 // 屏蔽开启时，体育只认“分类名像体育”的条目，其余一概不放进来。
@@ -1250,40 +1189,8 @@ function renderBucket(bucket, sub, fromNav) {
   S.view = 'bucket';
   S.curBucket = bucket;
   S.curSub = sub;
-  const b = S.cats ? S.cats.get(bucket) : null;
-  if (!b) {
-    // 分类还没读到（模块要现场解析站点页面，站点慢或被墙时会失败）：给个能等的页面，别给空白
-    const view = $('#view');
-    clear(view);
-    view.classList.remove('home-view');
-    buildNav(bucket);
-    const m = (S.cfg ? S.cfg.sites : []).find((s) => s && s.kind === 'module' && s.forceBucket === bucket);
-    view.append(el('div', 'hint-line', '「' + bucket + '」的栏目还在取。模块要现场解析站点页面，慢一点是正常的' + (m ? '' : '') + '；要是这个模块的站在墙外，还得先在设置里把代理开起来。'));
-    const wait0 = el('div', 'loading', '正在等分类返回，取到会自动刷新…');
-    view.append(wait0);
-    const btn = el('button', 'btn', '重试一次');
-    btn.onclick = async () => {
-      btn.disabled = true; btn.textContent = '正在重试…';
-      if (m) { const r = await api.cates(m.api); S.catesOk[m.key] = r; S.cats = buildCats(); }
-      renderBucket(bucket, '全部', true);
-    };
-    view.append(btn);
-    if (m) {
-      let n = 0;
-      const tick = async () => {
-        n += 1;
-        const r = await api.cates(m.api).catch(() => null);
-        if (r && r.ok) {
-          S.catesOk[m.key] = r; S.cats = buildCats();
-          if (S.view === 'bucket' && S.curBucket === bucket) renderBucket(bucket, '全部', true);
-          return;
-        }
-        if (n < 3) setTimeout(tick, 6000);
-      };
-      setTimeout(tick, 5000);
-    }
-    return;
-  }
+  const b = S.cats.get(bucket);
+  if (!b) return;
   const view = $('#view');
   clear(view);
   view.classList.remove('home-view');
@@ -1357,10 +1264,7 @@ function renderBucket(bucket, sub, fromNav) {
       view.append(el('div', 'hint-line', '按影片的「年份」字段筛：只留 ' + span + ' 发行的条目（「2000年代」= 2001–2010，依此类推）。源站约有半数福利不填年份，这些会被跳过，所以条目会明显少于总数。'));
     }
   }
-  const modSite = enabledSites().find((x) => x.kind === 'module' && x.forceBucket === bucket);
-  if (modSite) {
-    view.append(el('div', 'hint-line', '模块「' + modSite.name + '」：由 guoapp 的 JS 模块现场解析站点页面，分类就是它自己的栏目。' + (modSite.adult ? '内容为成人向，开启「内容屏蔽」时本项会隐藏。' : '')));
-  } else if (enabledSites().some((x) => x.forceBucket === bucket)) {
+  if (enabledSites().some((x) => x.forceBucket === bucket)) {
     view.append(el('div', 'hint-line', '独立大项：专放分类名不属于任何常见类目的采集站，按它自己的分类拆成小项。开启「内容屏蔽」时，本项与「福利」一起隐藏。'));
   }
   const gNow = genreOf(bucket, sub);
@@ -2196,33 +2100,16 @@ async function openDetail(site, it, opt) {
   const playUrl = (url, ep, idx, lineIdx, resumeT) => {
     if (idx != null) curEpIdx = idx;
     if (lineIdx != null) curLine = lineIdx;
-    const info = {
-      key: pkey, epIdx: idx, epName: (ep && ep.name) || '', name: d.name || '',
-      lineIdx: lineIdx || 0, resumeT: resumeT || 0, pic: d.pic || '',
-    };
-    // 模块给的是一层壳（tvb2mod://章节id），真正地址要回主进程让模块现算一次
-    if (url && url.startsWith(MOD_SCHEME)) {
-      const cid = decodeURIComponent(url.slice(MOD_SCHEME.length));
-      setStatus('正在解析这一集的地址…');
-      return api.modResolve(cid).then((r) => {
-        if (!r || !r.ok) {
-          setStatus('解析失败：' + ((r && r.error) || '未知原因'));
-          toast('这一集没解析出来：' + ((r && r.error) || '未知原因'), 5000);
-          return;
-        }
-        return startPlay(video, r.url, info);
-      }).catch((e) => {
-        setStatus('解析失败');
-        toast('这一集没解析出来：' + ((e && e.message) || e), 5000);
-      });
-    }
     // 有的站给的是它自己的网页播放页，直接丢给 video 只会“连不上”，先拦下来把话说清楚
     if (url && !/\.(m3u8|mp4|flv|webm|mkv)(\?|$)/i.test(url)) {
       setStatus('这条线路给的是网页播放地址，程序解不出来，换个线路试试');
       toast('「' + site.name + ' · ' + ((d.sources[lineIdx || 0] || {}).flag || '线路') + '」给的是网页地址，不是视频直链。点下面的「全部线路」换一条', 5000);
       return;
     }
-    return startPlay(video, url, info);
+    return startPlay(video, url, {
+      key: pkey, epIdx: idx, epName: (ep && ep.name) || '', name: d.name || '',
+      lineIdx: lineIdx || 0, resumeT: resumeT || 0, pic: d.pic || '',
+    });
   };
 
   // 有断点就默认续播（切到上次的线路和那一集）
@@ -2247,7 +2134,7 @@ async function openDetail(site, it, opt) {
     const tab = el('div', 'chip' + (si === startLine ? ' active' : ''), src.flag);
     // 一眼标出“这站只给网页地址”，省得点了才发现播不了
     const firstEp = ((src.episodes || [])[0] || {}).url || '';
-    if (firstEp && !firstEp.startsWith(MOD_SCHEME) && !/\.(m3u8|mp4|flv|webm|mkv)(\?|$)/i.test(firstEp)) {
+    if (firstEp && !/\.(m3u8|mp4|flv|webm|mkv)(\?|$)/i.test(firstEp)) {
       const w = el('span', 'bps slow', '网页地址');
       w.title = '这个站给的是它自己的播放页，不是视频直链，本程序解不出来';
       tab.append(w);
@@ -2265,7 +2152,6 @@ async function openDetail(site, it, opt) {
   // 整站只给网页播放页的（qq/优酷/B站/爱奇艺那种播放页），进来就说清楚，别等点了才报错
   const srcIsWeb = (s) => {
     const u = (((s.episodes || [])[0] || {}).url) || '';
-    if (u.startsWith(MOD_SCHEME)) return false;
     return !!u && !/\.(m3u8|mp4|flv|webm|mkv)(\?|$)/i.test(u);
   };
   if (d.sources.length && d.sources.every(srcIsWeb)) {
@@ -2670,36 +2556,6 @@ function renderSettings(fromNav) {
   backBtnTop.onclick = () => navBack();
   topBar.append(backBtnTop);
   view.append(topBar);
-
-  /* 代理开关：设置页最上面这个小控制单元，点一下立即保存并生效，
-     不用滚到下面改地址再点「保存并应用」。地址还是用下面那块里存着的。 */
-  const pxQuick = el('div', 'theme-box');
-  const pxQSw = el('label', 'switch');
-  const pxQCb = el('input'); pxQCb.type = 'checkbox';
-  pxQSw.append(pxQCb, document.createTextNode('代理'));
-  const pxQStat = el('div', 'loading', '正在读取…');
-  pxQuick.append(pxQSw, pxQStat);
-  view.append(pxQuick);
-  let pxQSaved = '';
-  const paintQuick = (r) => {
-    pxQCb.checked = !!(r && r.on);
-    pxQSaved = (r && r.proxy) || '';
-    pxQStat.textContent = r && r.on
-      ? ('已开启 · ' + (r.proxy || '地址还空着，去下面那块填'))
-      : ('已关闭 · 模块全部直连' + (pxQSaved ? ('（地址仍记着 ' + pxQSaved + '）') : ''));
-  };
-  api.modProxyGet().then((r) => { if (r && r.ok) paintQuick(r); else pxQStat.textContent = '读取代理设置失败'; });
-  pxQCb.onchange = async () => {
-    const want = pxQCb.checked;
-    if (want && !pxQSaved) { pxQCb.checked = false; toast('先把下面的代理地址填上，再开这个开关', 4000); return; }
-    pxQCb.disabled = true;
-    const r = await api.modProxySet({ on: want, proxy: pxQSaved });
-    pxQCb.disabled = false;
-    if (!r || !r.ok) { pxQCb.checked = !want; toast((r && r.error) || '切换失败', 4000); return; }
-    paintQuick(r);
-    toast(want ? '代理已开，模块线程按新设置重开' : '代理已关，模块改回直连', 3000);
-  };
-
   view.append(el('div', 'section-title', '界面主题'));
   const themeBox = el('div', 'theme-box');
   const themeLab = el('label', '', '配色');
@@ -2729,52 +2585,7 @@ function renderSettings(fromNav) {
   view.append(themeBox);
   view.append(el('div', 'loading', '切换后立即生效并写入配置，下次启动还是这个配色。'));
 
-  /* 模块代理：墙外的模块站点要在本地代理里转一圈才能连上 */
-  view.append(el('div', 'section-title', '模块代理'));
-  view.append(el('div', 'loading', '有几个模块的站点在墙外（潮流AV、帝果、Hanime1、MissAV 这类），直连打不开，得走本机代理。填你代理软件的本地监听地址，改完点「保存并应用」，模块线程会按新参数重开，不用重启客户端。不动这个开关的时候一切照直连走。'));
-  const pxRow = el('div', 'theme-box');
-  const pxSw = el('label', 'switch');
-  const pxCb = el('input'); pxCb.type = 'checkbox';
-  pxSw.append(pxCb, document.createTextNode('启用代理'));
-  const pxIn = el('input'); pxIn.type = 'text'; pxIn.placeholder = 'http://127.0.0.1:2080'; pxIn.style.minWidth = '240px';
-  const pxSave = el('button', 'btn primary', '保存并应用');
-  const pxTest = el('button', 'btn ghost', '测试连接');
-  pxRow.append(pxSw, pxIn, pxSave, pxTest);
-  view.append(pxRow);
-  const pxStat = el('div', 'loading', '正在读取…');
-  view.append(pxStat);
-  const paintProxy = (r) => {
-    pxCb.checked = !!(r && r.on);
-    if (r && r.proxy) pxIn.value = r.proxy;
-    pxStat.textContent = '当前：' + (r && r.on ? ('走代理 ' + (r.proxy || '（地址空着）')) : '直连') + '；共 ' + ((r && r.count) || 0) + ' 个模块';
-  };
-  api.modProxyGet().then((r) => { if (r && r.ok) paintProxy(r); else pxStat.textContent = '读取代理设置失败'; });
-  pxSave.onclick = async () => {
-    pxSave.disabled = true; pxSave.textContent = '应用中…';
-    const r = await api.modProxySet({ on: pxCb.checked, proxy: pxIn.value });
-    pxSave.disabled = false; pxSave.textContent = '保存并应用';
-    if (!r || !r.ok) { toast((r && r.error) || '保存失败', 4000); pxStat.textContent = '没保存上：' + ((r && r.error) || '未知原因'); return; }
-    paintProxy({ ok: true, on: r.on, proxy: r.proxy, count: (await api.modProxyGet()).count });
-    paintQuick({ ok: true, on: r.on, proxy: r.proxy });   // 顶部小开关跟着同步，别两处显示打架
-    toast(r.on ? '已开启代理，模块线程按新设置重开' : '已关闭代理，模块改回直连', 3500);
-  };
-  pxTest.onclick = async () => {
-    pxTest.disabled = true; pxTest.textContent = '测试中…';
-    const r = await api.modProxyTest({ proxy: pxIn.value });
-    pxTest.disabled = false; pxTest.textContent = '测试连接';
-    if (r && r.ok) {
-      const v = r.viaProxy || {};
-      pxStat.textContent = '代理可用：状态码 ' + (v.code || 0) + '，耗时 ' + (v.sec ? v.sec.toFixed(1) : '?') + ' 秒'
-        + (r.direct && r.direct.ok ? '（注：直连也能通，可能你本来就不需要代理）' : '');
-      toast('代理通得了', 3000);
-    } else {
-      pxStat.textContent = '代理连不通：' + ((r && r.error) || '未知原因') + (pxIn.value ? '。检查代理软件是否在跑、端口对不对' : '');
-      toast('代理连不通', 3000);
-    }
-  };
-
-  // 接口列表长（几十个站），放代理设置后面，免得把代理埋到最底下
-  siteBlock();
+  siteBlock();   // 接口列表放在最前面，进来就能关掉不用的站
 
   view.append(el('div', 'section-title', '演员索引'));
   view.append(el('div', 'loading', '采集站的搜索接口只认片名，不认演员名。这里把各站影片的主演信息抓到本地建索引，之后搜演员（如「周星驰」「汤姆·克鲁斯」）就能直接出作品。索引存在 data/actor-index.json。'));
@@ -2958,10 +2769,7 @@ function renderSettings(fromNav) {
 
   const info = el('div', 'loading');
   info.style.marginTop = '18px';
-  api.info().then((i) => {
-    if (!i) return;
-    info.textContent = '配置目录：' + (i.dataDir || '') + '　版本 ' + (i.version || '');
-  }).catch(() => { /* 拿不到就不显示，不影响用 */ });
+  api.info().then((i) => { info.textContent = '配置目录：' + i.dataDir + '　版本 ' + i.version; });
   view.append(info);
 
   // ---- 整包更新（重装级）：连内核一起换，换机重装用这个 ----
