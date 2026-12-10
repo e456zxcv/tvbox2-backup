@@ -32,20 +32,14 @@ let PROXY = '';
 
 function curlRequest(opt) {
   const o = opt || {};
-  let timeoutMs = Math.max(3000, Math.min(60000, Number(o.timeoutMs) || 15000));
-  // 代理通道有"通一条挂一条"的毛病：长超时只会干等，改成单次短超时 + curl 自己重拨
-  if (PROXY) timeoutMs = Math.min(timeoutMs, 12000);
+  const timeoutMs = Math.max(3000, Math.min(60000, Number(o.timeoutMs) || 15000));
   const args = [
     '-s', '-S', '--compressed',
     '--max-time', String(Math.ceil(timeoutMs / 1000)),
     '-w', '\n' + META + '%{http_code} %{url_effective}\n',
   ];
   if (o.follow !== false) args.push('-L', '--max-redirs', '6');
-  if (PROXY) {
-    args.push('-x', PROXY);
-    args.push('--connect-timeout', '5');
-    args.push('--retry', '2', '--retry-all-errors', '--retry-delay', '0');
-  }
+  if (PROXY) args.push('-x', PROXY);
   const method = String(o.method || 'GET').toUpperCase();
   if (method !== 'GET') args.push('-X', method);
   const headers = o.headers || {};
