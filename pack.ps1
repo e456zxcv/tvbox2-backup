@@ -1,4 +1,4 @@
-param([switch]$NoZip)
+﻿param([switch]$NoZip)
 
 # 打整包：Electron 运行时 + resources\app（package.json + src），输出 dist\TVBox2 与 zip
 $ErrorActionPreference = 'Stop'
@@ -35,6 +35,20 @@ $pkg2 = [ordered]@{
   license      = 'MIT'
 }
 $pkg2 | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $app 'package.json') -Encoding utf8
+
+# 模块兼容层解析网页要用 linkedom（含它的依赖树），打包时一并带上，否则 parseHtml 会报缺解析器
+Write-Host '复制模块运行时依赖…'
+$depRoot = Join-Path $root 'node_modules'
+$nm = Join-Path $app 'node_modules'
+$modDeps = @('linkedom', 'css-select', 'cssomnom', 'html-escaper', 'htmlparser2', 'uhyphen', 'boolbase',
+             'css-what', 'domhandler', 'domutils', 'nth-check', 'domelementtype', 'dom-serializer', 'entities')
+foreach ($d in $modDeps) {
+  $s = Join-Path $depRoot $d
+  if (Test-Path $s) { Copy-Item $s (Join-Path $nm $d) -Recurse -Force }
+}
+$pj = Get-Content (Join-Path $app 'package.json') -Raw | ConvertFrom-Json
+$pj | Add-Member -NotePropertyName dependencies -NotePropertyValue ([ordered]@{ linkedom = '^0.18.15' }) -Force
+$pj | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $app 'package.json') -Encoding utf8
 
 Write-Host '改名主程序…'
 if (Test-Path (Join-Path $dist 'electron.exe')) {
