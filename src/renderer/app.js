@@ -2646,7 +2646,51 @@ function renderSettings(fromNav) {
   view.append(themeBox);
   view.append(el('div', 'loading', '切换后立即生效并写入配置，下次启动还是这个配色。'));
 
-  siteBlock();   // 接口列表放在最前面，进来就能关掉不用的站
+  /* 模块代理：墙外的模块站点要在本地代理里转一圈才能连上 */
+  view.append(el('div', 'section-title', '模块代理'));
+  view.append(el('div', 'loading', '有几个模块的站点在墙外（潮流AV、帝果、Hanime1、MissAV 这类），直连打不开，得走本机代理。填你代理软件的本地监听地址，改完点「保存并应用」，模块线程会按新参数重开，不用重启客户端。不动这个开关的时候一切照直连走。'));
+  const pxRow = el('div', 'theme-box');
+  const pxSw = el('label', 'switch');
+  const pxCb = el('input'); pxCb.type = 'checkbox';
+  pxSw.append(pxCb, document.createTextNode('启用代理'));
+  const pxIn = el('input'); pxIn.type = 'text'; pxIn.placeholder = 'http://127.0.0.1:2080'; pxIn.style.minWidth = '240px';
+  const pxSave = el('button', 'btn primary', '保存并应用');
+  const pxTest = el('button', 'btn ghost', '测试连接');
+  pxRow.append(pxSw, pxIn, pxSave, pxTest);
+  view.append(pxRow);
+  const pxStat = el('div', 'loading', '正在读取…');
+  view.append(pxStat);
+  const paintProxy = (r) => {
+    pxCb.checked = !!(r && r.on);
+    if (r && r.proxy) pxIn.value = r.proxy;
+    pxStat.textContent = '当前：' + (r && r.on ? ('走代理 ' + (r.proxy || '（地址空着）')) : '直连') + '；共 ' + ((r && r.count) || 0) + ' 个模块';
+  };
+  api.modProxyGet().then((r) => { if (r && r.ok) paintProxy(r); else pxStat.textContent = '读取代理设置失败'; });
+  pxSave.onclick = async () => {
+    pxSave.disabled = true; pxSave.textContent = '应用中…';
+    const r = await api.modProxySet({ on: pxCb.checked, proxy: pxIn.value });
+    pxSave.disabled = false; pxSave.textContent = '保存并应用';
+    if (!r || !r.ok) { toast((r && r.error) || '保存失败', 4000); pxStat.textContent = '没保存上：' + ((r && r.error) || '未知原因'); return; }
+    paintProxy({ ok: true, on: r.on, proxy: r.proxy, count: (await api.modProxyGet()).count });
+    toast(r.on ? '已开启代理，模块线程按新设置重开' : '已关闭代理，模块改回直连', 3500);
+  };
+  pxTest.onclick = async () => {
+    pxTest.disabled = true; pxTest.textContent = '测试中…';
+    const r = await api.modProxyTest({ proxy: pxIn.value });
+    pxTest.disabled = false; pxTest.textContent = '测试连接';
+    if (r && r.ok) {
+      const v = r.viaProxy || {};
+      pxStat.textContent = '代理可用：状态码 ' + (v.code || 0) + '，耗时 ' + (v.sec ? v.sec.toFixed(1) : '?') + ' 秒'
+        + (r.direct && r.direct.ok ? '（注：直连也能通，可能你本来就不需要代理）' : '');
+      toast('代理通得了', 3000);
+    } else {
+      pxStat.textContent = '代理连不通：' + ((r && r.error) || '未知原因') + (pxIn.value ? '。检查代理软件是否在跑、端口对不对' : '');
+      toast('代理连不通', 3000);
+    }
+  };
+
+  // 接口列表长（几十个站），放代理设置后面，免得把代理埋到最底下
+  siteBlock();
 
   view.append(el('div', 'section-title', '演员索引'));
   view.append(el('div', 'loading', '采集站的搜索接口只认片名，不认演员名。这里把各站影片的主演信息抓到本地建索引，之后搜演员（如「周星驰」「汤姆·克鲁斯」）就能直接出作品。索引存在 data/actor-index.json。'));
@@ -2830,7 +2874,10 @@ function renderSettings(fromNav) {
 
   const info = el('div', 'loading');
   info.style.marginTop = '18px';
-  api.info().then((i) => { info.textContent = '配置目录：' + i.dataDir + '　版本 ' + i.version; });
+  api.info().then((i) => {
+    if (!i) return;
+    info.textContent = '配置目录：' + (i.dataDir || '') + '　版本 ' + (i.version || '');
+  }).catch(() => { /* 拿不到就不显示，不影响用 */ });
   view.append(info);
 
   // ---- 整包更新（重装级）：连内核一起换，换机重装用这个 ----
