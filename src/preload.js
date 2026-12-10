@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('api', {
   detail: (api, id) => ipcRenderer.invoke('cms:detail', { api, id }),
   speedTest: (entries) => ipcRenderer.invoke('speed:test', { entries }),
   info: () => ipcRenderer.invoke('app:info'),
+  picGet: (url) => ipcRenderer.invoke('pic:get', url),
   actorStats: () => ipcRenderer.invoke('actor:stats'),
   actorSearch: (kw) => ipcRenderer.invoke('actor:search', { kw }),
   actorBuild: (opts) => ipcRenderer.invoke('actor:build', opts || {}),

@@ -799,7 +799,115 @@ function picReferer(u) {
   return '';
 }
 
+// ---------- 封面图代理下载 + 本地磁盘缓存 ----------
+// 渲染进程直接 new Image() 拉图床有几处治不好的毛病：
+//  1) 单站点只有 6 条连接，一张图挂住不回，后面整排都在排队等，看着就是“封面一张张慢慢出”；
+//  2) 图床对同一 IP 的并发很敏感，丢十几张进去会集体卡死到超时；
+//  3) 图床的 Cache-Control 是 max-age=0，每次进页面都回源重验，永远快不起来。
+// 改为主进程统一下载：固定 6 个并发、单张 7 秒死线、失败重试一次、成功落盘。
+// 落盘之后第二次进同一个分类是直接读本地文件，跟网速无关。
+const PIC_CACHE = path.join(DATA_DIR, 'imgcache');
+try { fs.mkdirSync(PIC_CACHE, { recursive: true }); } catch (e) { /* ignore */ }
+
+function picKey(u) {
+  return require('crypto').createHash('md5').update(u).digest('hex');
+}
+function picMime(buf) {
+  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
+  if (buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50) return 'image/png';
+  if (buf.length > 3 && buf[0] === 0x47 && buf[1] === 0x49) return 'image/gif';
+  if (buf.length > 12 && buf.slice(8, 12).toString() === 'WEBP') return 'image/webp';
+  return '';
+}
+
+function picFetch(u, redirects) {
+  return new Promise((resolve) => {
+    let mod;
+    try { mod = new URL(u).protocol === 'http:' ? http : https; } catch (e) { return resolve(null); }
+    const opts = {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36',
+        'Accept': 'image/avif,image/webp,image/*,*/*;q=0.8',
+      },
+      timeout: 7000,
+    };
+    const ref = picReferer(u);
+    if (ref) opts.headers.Referer = ref;
+    let done = false;
+    const end = (v) => { if (!done) { done = true; resolve(v); } };
+    let req;
+    try {
+      req = mod.request(u, opts, (res) => {
+        const code = res.statusCode || 0;
+        if (code >= 300 && code < 400 && res.headers.location && (redirects || 0) < 3) {
+          res.resume();
+          const next = resolveUrl(u, res.headers.location);
+          return picFetch(next, (redirects || 0) + 1).then(end);
+        }
+        if (code !== 200) { res.resume(); return end(null); }
+        const chunks = [];
+        let size = 0;
+        res.on('data', (c) => {
+          size += c.length;
+          if (size > 6 * 1024 * 1024) { try { req.destroy(); } catch (e) {} return end(null); }
+          chunks.push(c);
+        });
+        res.on('end', () => end(Buffer.concat(chunks)));
+        res.on('error', () => end(null));
+      });
+    } catch (e) { return end(null); }
+    req.on('timeout', () => { try { req.destroy(); } catch (e) {} end(null); });
+    req.on('error', () => end(null));
+    req.end();
+  });
+}
+
+// 固定 6 个并发，谁回来谁接下一个
+const picQueue = [];
+let picActive = 0;
+function picDrain() {
+  while (picActive < 6 && picQueue.length) {
+    const job = picQueue.shift();
+    picActive += 1;
+    Promise.resolve()
+      .then(() => picGetOne(job.url))
+      .then((v) => job.resolve(v), () => job.resolve(null))
+      .then(() => { picActive -= 1; picDrain(); });
+  }
+}
+function picGet(u) {
+  return new Promise((resolve) => { picQueue.push({ url: u, resolve }); picDrain(); });
+}
+
+async function picGetOne(u) {
+  const key = picKey(u);
+  const file = path.join(PIC_CACHE, key);
+  // 1) 本地已经有就直接用
+  try {
+    const buf = fs.readFileSync(file);
+    const mime = picMime(buf);
+    if (buf.length && mime) return 'data:' + mime + ';base64,' + buf.toString('base64');
+  } catch (e) { /* 没缓存，继续下载 */ }
+  // 2) 下载，失败再给一次机会（图床偶尔单个对象抽风）
+  let buf = await picFetch(u, 0);
+  if (!buf || !buf.length) {
+    await new Promise((r) => setTimeout(r, 1200));
+    buf = await picFetch(u, 0);
+  }
+  if (!buf || !buf.length) return null;
+  const mime = picMime(buf);
+  if (!mime) return null;
+  try { fs.writeFileSync(file, buf); } catch (e) { /* ignore */ }
+  return 'data:' + mime + ';base64,' + buf.toString('base64');
+}
+
 app.whenReady().then(() => {
+  ipcMain.handle('pic:get', async (_e, url) => {
+    try {
+      if (!/^https?:\/\//i.test(String(url || ''))) return null;
+      return await picGet(String(url));
+    } catch (e) { return null; }
+  });
   // 给 m3u8/ts 请求补 Referer，规避部分采集站对分片的来源校验
   try {
     session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['*://*/*'] }, (details, cb) => {

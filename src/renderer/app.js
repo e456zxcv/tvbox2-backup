@@ -950,31 +950,93 @@ function loadThumbs() {
   const PAD = 600;
   const box = view.getBoundingClientRect();
   const minY = box.top - PAD, maxY = box.bottom + PAD;
-  // 按离视口中心远近排队：正在看的那几张先发，下面的依次补，
-  // 免得浏览器把它们全塞进队列里随机先后出来，一会儿一块一会儿一块。
+  // 图床是限速的：实测同一台机 20 张图，并发 6 要 11.7 秒，串行要 56 秒，加到 10 并发反而更慢。
+  // 也就是说带宽是死的，先发谁谁就先出来。所以别把缓冲区里那些看不见的图一起塞进队列，
+  // 先喂满当前这一屏，剩下的等一屏基本出齐了再补。
   const mid = (box.top + box.bottom) / 2;
-  const cands = [];
+  const inView = [], near = [];
   for (const img of view.querySelectorAll('img[data-src]')) {
     const r = img.getBoundingClientRect();
     if (!r.height || r.bottom < minY || r.top > maxY) continue;
-    cands.push({ img, d: Math.abs((r.top + r.bottom) / 2 - mid) });
+    const d = Math.abs((r.top + r.bottom) / 2 - mid);
+    if (r.bottom > box.top && r.top < box.bottom) inView.push({ img, d });
+    else near.push({ img, d });
   }
-  cands.sort((a, b) => a.d - b.d);
-  let n = 0;
-  for (const c of cands) {
-    if (n >= 40) break;                       // 每次最多补 40 张，免得一帧解码几十张大图
-    const src = c.img.dataset.src;
-    delete c.img.dataset.src;
-    c.img.src = src;
-    n += 1;
+  inView.sort((a, b) => a.d - b.d);
+  near.sort((a, b) => a.d - b.d);
+
+  // 这个图床对同一 IP 的并发很敏感：一次丢十几张进去，会集体卡到 20 秒一个字都不回；
+  // 单张单独请求 0.8 秒就回来了。所以全程序共用一个队列，最多 6 张在路上，谁回来谁补位。
+  inView.slice(0, 6).forEach((c) => kick(c.img));
+  near.concat(inView.slice(6)).forEach((c) => _picQueue.push(c.img));
+  pumpPics();
+}
+
+const _picQueue = [];
+let _picInflight = 0;
+function pumpPics() {
+  while (_picInflight < 12 && _picQueue.length) {
+    const img = _picQueue.shift();
+    if (!img || !document.body.contains(img) || !img.dataset.src) continue;
+    kick(img);
+  }
+}
+
+function kick(img) {
+  const src = img.dataset.src;
+  if (!src) return;
+  delete img.dataset.src;
+  _picInflight += 1;
+  // 图片统一交给主进程下载（并发 6、单张 7 秒死线、失败重试一次、成功写本地缓存）。
+  // 以前在渲染层直接 new Image()：图床一张挂住就占死连接，整排跟着排队，还每次回源。
+  const prevLoad = img.onload;
+  const prevErr = img.onerror;
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    _picInflight = Math.max(0, _picInflight - 1);
+    setTimeout(pumpPics, 60);
+  };
+  const timer = setTimeout(() => {
+    if (done) return;
+    try { img.removeAttribute('src'); } catch (e) {}
+    try { if (prevErr) prevErr(); } catch (e) {}
+    finish();
+  }, 20000);
+  img.onload = (e) => { clearTimeout(timer); if (prevLoad) prevLoad(e); finish(); };
+  img.onerror = (e) => { clearTimeout(timer); if (prevErr) prevErr(e); finish(); };
+  if (window.api && api.picGet) {
+    api.picGet(src).then((data) => {
+      if (!data) {
+        try { img.removeAttribute('src'); } catch (e) {}
+        try { if (prevErr) prevErr(); } catch (e) {}
+        return finish();
+      }
+      img.src = data;
+    }).catch(() => {
+      img.src = src;
+    });
+  } else {
+    img.src = src;
   }
 }
 function scheduleThumbs() {
   if (_thumbTimer) return;
   _thumbTimer = setTimeout(() => { _thumbTimer = 0; loadThumbs(); fillMissingPics(); }, 60);
 }
-// 保险：万一某次滚动/插入没触发到（窗口被遮挡时定时器和 rAF 都会被系统节流），每秒补扫一次
-setInterval(() => { if (document.querySelector('#view img[data-src]')) loadThumbs(); }, 1000);
+// 保险：万一某次滚动/插入没触发到（窗口被遮挡时定时器和 rAF 都会被系统节流），每秒补扫一次。
+// 只扫视口内的：缓冲区那些图有 900ms 的延迟补发，别让这个定时器把它们提前全放出去。
+setInterval(() => {
+  const v = document.getElementById('view');
+  if (!v) return;
+  const box = v.getBoundingClientRect();
+  const has = [...v.querySelectorAll('img[data-src]')].some((i) => {
+    const r = i.getBoundingClientRect();
+    return r.height && r.bottom > box.top && r.top < box.bottom;
+  });
+  if (has) loadThumbs();
+}, 1000);
 
 /* 封面兜底：
    1) 采集站常在失效图后面加 #err日期 这种标记，渲染前把锚点去掉，否则看着像坏链；
