@@ -1,6 +1,6 @@
 {
   "name": "tvbox2",
-  "version": "0.3.9",
+  "version": "0.3.8",
   "private": true,
   "description": "影视聚合桌面客户端（自建版）",
   "main": "src/main.js",
@@ -12,7 +12,17 @@
     "electron": "^33.4.11"
   },
   "dependencies": {
-    "hls.js": "^1.5.17",
-    "linkedom": "^0.18.15"
+    "hls.js": "^1.5.17"
   }
 }
+
+
+
+
+
+
+
+
+
+
+

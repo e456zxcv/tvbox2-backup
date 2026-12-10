@@ -1060,33 +1060,14 @@ body { overflow: hidden; }
 /* 侧栏高度不够时：导航和播放列表各自内部滚动，底部按钮永远留在可见区 */
 .sidebar { overflow: hidden; }
 .sidebar .nav { flex: 0 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.sidebar .nav::-webkit-scrollbar { width: 0; }
 .side-play { flex: 0 1 auto; min-height: 0; overflow: hidden; }
 .side-play .sp-list { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; }
 .side-foot { flex: 0 0 auto; }
 
-/* 导航竖向滚动条：大类多了以后靠它上下滑，条子要看得见、能拖（颜色跟正文色走，深浅主题都清楚） */
-.sidebar .nav {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding-right: 6px;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--text) 34%, transparent) transparent;
-}
-.sidebar .nav::-webkit-scrollbar { width: 10px; }
-.sidebar .nav::-webkit-scrollbar-track { background: transparent; }
-.sidebar .nav::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--text) 34%, transparent);
-  border-radius: 999px;
-  border: 2px solid transparent; background-clip: content-box;
-  min-height: 40px;
-}
-.sidebar .nav::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--text) 55%, transparent); background-clip: content-box; }
-.sidebar .nav::-webkit-scrollbar-thumb:active { background: var(--accent); background-clip: content-box; }
-
-/* 导航优先占高度（条目多就在里面滚），播放列表最低留 96px、最多占 38% 视口 */
-.side-play { min-height: 96px; max-height: 38vh; }
+/* 导航固定不压缩，空间不够时只让播放列表缩（它内部滚动） */
+.sidebar .nav { flex: 0 0 auto; overflow: visible; }
+.side-play { min-height: 96px; }
 
 /* 播放列表：多匀出一点高度，底边加渐隐提示还能往下滚 */
 .sidebar .nav-item { padding: 7px 12px; }
