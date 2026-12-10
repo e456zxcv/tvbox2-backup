@@ -84,7 +84,7 @@ const SUBS = {
     { name: '穿越年代', re: /穿越|年代/ }, { name: '反转爽剧', re: /反转|爽剧/ }, { name: '脑洞悬疑', re: /脑洞|悬疑/ },
   ],
   综艺: [{ name: '大陆', re: /大陆|国产/ }, { name: '港台', re: /港台/ }, { name: '日韩', re: /日韩/ }, { name: '欧美', re: /欧美/ }],
-  体育: [{ name: '足球', re: /足球/ }, { name: '篮球', re: /篮球/ }, { name: '网球', re: /网球/ }, { name: '台球', re: /台球|斯诺克/ }, { name: '其他', re: /其他|综合/ }, { name: 'UFC', re: /UFC|MMA|格斗|拳击|搏击/i }],
+  体育: [{ name: '足球', re: /足球/ }, { name: '篮球', re: /篮球/ }, { name: '网球', re: /网球/ }, { name: '台球', re: /台球|斯诺克/ }, { name: '其他', re: /其他|综合/ }],
   纪录片: [{ name: '纪录片', re: /纪录|记录|纪实/ }],
   少儿: [{ name: '少儿', re: /少儿|儿童|亲子/ }],
 };
@@ -230,7 +230,11 @@ const S = {
   player: null,
   nav: [],          // 浏览历史栈（返回上一页用）
 };
-const enabledSites = () => (S.cfg ? S.cfg.sites.filter((s) => s.enabled) : []);
+// 屏蔽开启时，挂在「福利 / 私享 / 暗格」下的源一律不参与聚合、搜索和首页——它们是成人站的来路
+// （以前只是把入口藏起来，站点还在照常被搜，所以体育里的 UFC 一搜就把成人片带出来了）
+const HIDDEN_BUCKETS = ['福利', '私享', '暗格'];
+const siteHidden = (s) => !!(s && adultModeOn() && HIDDEN_BUCKETS.indexOf(s.forceBucket) >= 0);
+const enabledSites = () => (S.cfg ? S.cfg.sites.filter((s) => s.enabled && !siteHidden(s)) : []);
 const siteByKey = (k) => (S.cfg ? S.cfg.sites.find((s) => s.key === k) : null);
 
 /* ---------------- 主题 ---------------- */
@@ -851,8 +855,8 @@ async function loadLatest(grid) {
 
 /* ---------------- 成人向内容过滤 ---------------- */
 // 分两层：类型名（分类名）只要命中就是成人分类；片名命中露骨词也算。
-const ADULT_TYPE_RE = /伦理|写真|热舞|里番|成人|无码|無码|有码|三级|情色|色情|自拍|偷拍|福利|艳情|擦边|18禁|无修|無修/i;
-const ADULT_NAME_RE = /寝取|NTR|调教|痴女|巨乳|人妻|援交|自慰|乱伦|淫|猥亵|下流|肉便|母娘|近親|强奸|轮奸|露出|约啪|裸|私拍|porn|sex|hentai|18禁|r18/i;
+const ADULT_TYPE_RE = /伦理|写真|热舞|里番|成人|无码|無码|有码|三级|情色|色情|自拍|偷拍|福利|艳情|擦边|18禁|无修|無修|制服|丝袜|巨乳|熟女|素人|少妇|美臀|美穴/i;
+const ADULT_NAME_RE = /寝取|NTR|调教|痴女|巨乳|人妻|援交|自慰|乱伦|淫|猥亵|下流|肉便|母娘|近親|强奸|轮奸|轮暴|性侵|性交|做爱|啪啪|中出|内射|射精|口交|肛|骚|贱货|婊|母狗|淫荡|媚药|兽交|睡奸|迷奸|诱奸|强暴|露出|约啪|约炮|炮友|不伦|偷情|出轨|群交|乱交|裸|私拍|番号|女优|porn|sex|hentai|18禁|r18/i;
 // 默认屏蔽：配置里没写过 ui.adultMode 时按「屏蔽开启」处理，老配置升级上来也一致
 function adultModeOn() { return !(S.cfg && S.cfg.ui && S.cfg.ui.adultMode === false); }
 function adultType(tn) { return ADULT_TYPE_RE.test(String(tn || '')); }
@@ -868,6 +872,16 @@ function bucketHidden(name) {
   // 模块自带 adult 标记的（missav、hanime1 这类），屏蔽时一并收起，免得别人一眼看到
   const m = (S.cfg ? S.cfg.sites : []).find((s) => s && s.kind === 'module' && s.forceBucket === name);
   return !!(m && m.adult);
+}
+
+// 体育大类里混着成人片（采集站把成人片塞进 UFC / 格斗 这类标签，分类名写的却是别的）。
+// 屏蔽开启时，体育只认“分类名像体育”的条目，其余一概不放进来。
+const SPORT_TYPE_RE = /体育|赛事|球|台球|斯诺克|格斗|拳击|搏击|UFC|MMA|田径|奥运|亚运|赛车|F1|游泳|健身|摔跤|柔道|武|散打|极限|户外|马拉松|运动/;
+function sportLeak(bucket, it) {
+  if (!adultModeOn()) return false;
+  if (bucket !== '体育') return false;
+  const tn = String(it.typeName || '') + ' ' + String(it.klass || '');
+  return !SPORT_TYPE_RE.test(tn);
 }
 
 /* ---- 成人模式密码：本机设、本机校验，config 里只存哈希 ---- */
@@ -908,6 +922,14 @@ async function setAdultMode(on) {
   S.cfg.ui.adultMode = on;
   S.cfg.ui.adultLock = { count: 0, until: 0 };
   await api.saveCfg(S.cfg);
+}
+/* 屏蔽开关一改，参与同步的站点集合就变了：屏蔽开着的时候，成人源被排除在 enabledSites()
+   之外，分类根本没被拉过，S.catesOk 里没有它们的记录，buildCats() 也就不会产出 私享/暗格
+   这两个大类。导航是按「S.cats 里有没有这个大类」决定显不显示的，所以一关屏蔽就会少两类。
+   这里把分类重拉一遍，再让调用方刷新界面。 */
+async function resyncAdult() {
+  S.cats = null;
+  await refreshCates(true);
 }
 
 function openAdultPin() {
@@ -973,6 +995,7 @@ function openAdultPin() {
       await setAdultMode(false);
       mask.remove();
       toast('密码已保存，屏蔽已解除', 4000);
+      await resyncAdult();
       setStatus('内容过滤：已解除屏蔽');
       renderHome(true);
       return;
@@ -992,6 +1015,7 @@ function openAdultPin() {
     mask.remove();
     const nowOn = adultModeOn();
     toast(nowOn ? '屏蔽已开启' : '屏蔽已解除', 4000);
+    await resyncAdult();
     setStatus(nowOn ? '内容过滤：已开启屏蔽' : '内容过滤：已解除屏蔽');
     renderHome(true);
   };
@@ -1206,7 +1230,7 @@ function catMetaText(name, b) {
 function subListFor(bucket) {
   const b = S.cats.get(bucket);
   const ruleOrder = (SUBS[bucket] || []).map((x) => x.name);
-  const forced = bucket === '体育' ? ['UFC'] : (bucket === '综艺' ? ['音综', '游综', '真人秀', '脱口秀'] : []);
+  const forced = bucket === '体育' ? [] : (bucket === '综艺' ? ['音综', '游综', '真人秀', '脱口秀'] : []);
   const genre = (GENRE[bucket] || []).map((x) => x.name);
   // 类型细分排在最前，重名时以它为准（它比站点分类覆盖更全）
   const names = [...new Set([...genre, ...ruleOrder, ...b.subs.keys(), ...forced])];
@@ -1497,6 +1521,7 @@ async function loadListMore() {
   for (const { t, r } of results) {
     if (!r.ok) continue;
     for (const it of (r.items || [])) {
+      if (sportLeak(L.bucket, it)) continue;
       if (adultBlocked(it)) continue;
       if (t.areaRe && !t.areaRe.test(String(it.area || ''))) continue;
       if (t.era) {
@@ -1632,14 +1657,6 @@ function attachScroll() {
 
 /* ---------------- 关键词聚合（站点没有该分类时，按片名关键词跨站聚合） ---------------- */
 function kwConfFor(bucket, sub) {
-  if (bucket === '体育' && sub === 'UFC') {
-    return {
-      label: 'UFC',
-      terms: ['UFC', 'MMA', '终极格斗', '格斗', '拳击'],
-      re: /UFC|MMA|格斗|拳|终极|搏击|综合格斗/i,
-      hint: '采集站没有 UFC 赛事专区，这个分类按关键词聚合，并只保留片名含 UFC / MMA / 格斗 / 拳 / 终极 的条目',
-    };
-  }
   if (bucket === '综艺') {
     if (sub === '音综') {
       return {
@@ -1703,6 +1720,7 @@ async function loadKwMore() {
   for (const { j, r } of results) {
     if (!r.ok) continue;
     for (const it of (r.items || [])) {
+      if (sportLeak(S.curBucket, it)) continue;
       if (adultBlocked(it)) continue;
       if (!KWRE.test(it.name || '')) continue;   // 站点搜索是模糊匹配，这里再筛一道
       if (K.typeRe && !K.typeRe.test(it.typeName || '')) continue;
