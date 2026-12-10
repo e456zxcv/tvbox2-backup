@@ -96,6 +96,7 @@ class ModulePool {
     let w;
     const pc = readProxyCfg();
     const proxy = pc.on ? pc.proxy : '';
+    if (!global.__modProxyLogged) { console.log('[mod] 线程代理 = ' + (proxy || '直连')); global.__modProxyLogged = true; }
     try {
       w = new Worker(path.join(__dirname, 'modules', 'worker.js'), {
         workerData: { modulesDir: MOD_DIR, stateDir: MOD_STATE_DIR, proxy },
@@ -1113,21 +1114,24 @@ function smokeCheck(win) {
   win.webContents.once('did-finish-load', async () => {
     try {
       let nav = [];
-      for (let i = 0; i < 30; i++) {
+      for (let i = 0; i < 60; i++) {
         await wait(3000);
         nav = JSON.parse(await js('JSON.stringify(Array.from(document.querySelectorAll(".nav-item")).map(function(e){return e.textContent.trim();}))'));
-        if (nav.indexOf('鬼片') >= 0) break;
+        // 等模块分类基本同步完：既要有鬼片，也要有需代理的剧果（取不到就一直等到 3 分钟）
+        if (nav.indexOf('剧果') >= 0) break;
       }
       out.push('顶栏 ' + JSON.stringify(nav));
       const clicked = await js('(function(){ var el = Array.from(document.querySelectorAll(".nav-item")).filter(function(e){return e.textContent.trim()==="鬼片";})[0]; if(!el) return "没找到鬼片"; el.click(); return "已点开"; })()');
       out.push('点开模块大类 ' + clicked);
-      await wait(25000);
+      await wait(20000);
       const view = await js('JSON.stringify({ cards: document.querySelectorAll(".movie").length, sub: Array.from(document.querySelectorAll(".sub-title, .chip")).slice(0,6).map(function(e){return e.textContent.trim();}), empty: Array.from(document.querySelectorAll(".empty")).map(function(e){return e.textContent.trim();}).slice(0,2) })');
       out.push('列表 ' + view);
       const scrollInfo = await js('(function(){ var n = document.querySelector(".sidebar .nav"); if (!n) return "没有 nav"; var cs = getComputedStyle(n); return JSON.stringify({ 条目: n.children.length, 可视高: n.clientHeight, 内容高: n.scrollHeight, 可滚: n.scrollHeight > n.clientHeight + 1, overflow: cs.overflowY, 条宽: cs.scrollbarWidth || "(webkit)" }); })()');
       out.push('侧栏滚动 ' + scrollInfo);
       const play = await js('(async function(){ var r = {}; try { var p = await window.api.page({ api: "mod:guipian", page: 1, typeId: "3" }); var it = p.items[0]; r.片名 = it.name; var d = await window.api.detail("mod:guipian", it.id); r.详情 = d.ok ? (d.item.name + " / " + (d.item.sources[0] || {}).episodes.length + "集") : ("失败:" + d.error); if (d.ok && d.item.sources.length) { var ep = d.item.sources[0].episodes[0]; var u = decodeURIComponent(ep.url.replace("tvb2mod://", "")); var v = await window.api.modResolve(u); r.取流 = v.ok ? v.url.slice(0, 70) : ("失败:" + v.error); } } catch(e) { r.异常 = e.message; } return JSON.stringify(r, null, 0); })()');
       out.push('播放链路 ' + play);
+      const probe = await js('(async function(){ var t = Date.now(); var r = await window.api.cates({ api: "mod:huangju" }); return JSON.stringify({ ok: r.ok, 类: (r.classes || []).length, 秒: Math.round((Date.now() - t) / 1000) }); })()');
+      out.push('直测剧果(经主进程) ' + probe);
       // 代理设置：接口读得到、测试能给出结论即可（本机代理没开时应当明确报连不通）
       const px = await js('(async function(){ var g = await window.api.modProxyGet(); var t = await window.api.modProxyTest({ proxy: "http://127.0.0.1:2080" }); return JSON.stringify({ 读: g, 测: { ok: t.ok, code: (t.viaProxy || {}).code || 0, err: t.error || "" } }); })()');
       out.push('代理接口 ' + px);

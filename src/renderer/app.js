@@ -294,7 +294,7 @@ async function loadModuleCates(mods) {
   modCatesBusy = true;
   let done = 0;
   const queue = mods.slice();
-  // 同时只问两个，留一条线程给用户当前点开的模块
+  // 同时问三个（线程池就是 3 条），慢模块不至于把后面的一起堵死
   const lane = async () => {
     while (queue.length) {
       const s = queue.shift();
@@ -312,7 +312,7 @@ async function loadModuleCates(mods) {
       setStatus('模块分类同步中 ' + done + '/' + mods.length + '：' + s.name);
     }
   };
-  await Promise.all([lane(), lane()]);
+  await Promise.all([lane(), lane(), lane()]);
   modCatesBusy = false;
   S.cats = buildCats();
   if (S.view === 'home') { buildNav(null); renderHome(); }
@@ -401,9 +401,12 @@ function buildNav(active) {
     nav.append(a);
   };
   add('首页', null);
+  const mods = moduleBuckets();
   for (const name of orderAll()) {
     if (bucketHidden(name)) continue;
-    if (S.cats && !S.cats.get(name)) continue;
+    // 模块大类先全部列出来，分类慢就点进去等它自己补，不要因为没同步完就整块消失
+    const isMod = mods.indexOf(name) >= 0;
+    if (!isMod && S.cats && !S.cats.get(name)) continue;
     add(name, name);
   }
   updateResumeBtn();
@@ -1223,8 +1226,40 @@ function renderBucket(bucket, sub, fromNav) {
   S.view = 'bucket';
   S.curBucket = bucket;
   S.curSub = sub;
-  const b = S.cats.get(bucket);
-  if (!b) return;
+  const b = S.cats ? S.cats.get(bucket) : null;
+  if (!b) {
+    // 分类还没读到（模块要现场解析站点页面，站点慢或被墙时会失败）：给个能等的页面，别给空白
+    const view = $('#view');
+    clear(view);
+    view.classList.remove('home-view');
+    buildNav(bucket);
+    const m = (S.cfg ? S.cfg.sites : []).find((s) => s && s.kind === 'module' && s.forceBucket === bucket);
+    view.append(el('div', 'hint-line', '「' + bucket + '」的栏目还在取。模块要现场解析站点页面，慢一点是正常的' + (m ? '' : '') + '；要是这个模块的站在墙外，还得先在设置里把代理开起来。'));
+    const wait0 = el('div', 'loading', '正在等分类返回，取到会自动刷新…');
+    view.append(wait0);
+    const btn = el('button', 'btn', '重试一次');
+    btn.onclick = async () => {
+      btn.disabled = true; btn.textContent = '正在重试…';
+      if (m) { const r = await api.cates(m.api); S.catesOk[m.key] = r; S.cats = buildCats(); }
+      renderBucket(bucket, '全部', true);
+    };
+    view.append(btn);
+    if (m) {
+      let n = 0;
+      const tick = async () => {
+        n += 1;
+        const r = await api.cates(m.api).catch(() => null);
+        if (r && r.ok) {
+          S.catesOk[m.key] = r; S.cats = buildCats();
+          if (S.view === 'bucket' && S.curBucket === bucket) renderBucket(bucket, '全部', true);
+          return;
+        }
+        if (n < 3) setTimeout(tick, 6000);
+      };
+      setTimeout(tick, 5000);
+    }
+    return;
+  }
   const view = $('#view');
   clear(view);
   view.classList.remove('home-view');
