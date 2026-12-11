@@ -1198,3 +1198,7 @@ body { overflow: hidden; }
 .src-item:hover { background: var(--active, rgba(255,255,255,.1)); }
 /* 侧栏 overflow:hidden，面板改用 fixed，位置由 JS 按按钮坐标给 */
 .src-panel { position: fixed; left: 0; top: 0; z-index: 90; }
+/* 源名单：每排 4 个 */
+.src-panel { min-width: 430px; max-width: 470px; }
+.src-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px 4px; }
+.src-item { padding: 6px 6px; text-align: center; }
