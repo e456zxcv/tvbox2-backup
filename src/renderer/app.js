@@ -288,6 +288,53 @@ function buildCats() {
       m.get(s.key).push(leaf.id);
     }
   }
+  buildSiteCats(out);
+  return out;
+}
+
+/* 按源浏览：每个站单独一份分类表，键名用 '@src:站点key'。
+   这样 renderBucket / listTargets 那套现成的列表、翻页、出图逻辑可以原样复用，
+   只是数据被限制在这一个站里。 */
+const SRC_PREFIX = '@src:';
+function buildSiteCats(out) {
+  S.srcMeta = {};
+  for (const s of enabledSites()) {
+    const r = S.catesOk[s.key];
+    if (!r || !r.ok) continue;
+    const leaves = collectAllLeaves(r.classes, s.dropTypes);
+    if (!leaves.length) continue;
+    const subs = new Map();
+    for (const leaf of leaves) {
+      if (!subs.has(leaf.name)) subs.set(leaf.name, new Map());
+      const m = subs.get(leaf.name);
+      if (!m.has(s.key)) m.set(s.key, []);
+      m.get(s.key).push(leaf.id);
+    }
+    // 判断「非普通源」：配了成人 forceBucket 的，整站算非普通；
+    // 其余看它自己的分类落点——只有挂在福利/私享/暗格、完全进不了影视大类（连「伦理片」都不带的纯成人库）才算，
+    // 否则普通采集站带一两个伦理片分类就被误判了
+    const NORMAL_BUCKETS = ['电影', '电视剧', '动漫', '综艺', '纪录片', '短剧', '体育', '少儿'];
+    const usedBuckets = new Set(collectLeaves(r.classes, s.forceBucket, s.forceSub, s.dropTypes).map((l) => l.bucket));
+    const adultHit = usedBuckets.has('福利') || usedBuckets.has('私享') || usedBuckets.has('暗格');
+    const adult = s.forceBucket === '福利' || s.forceBucket === '私享' || s.forceBucket === '暗格'
+      || (adultHit && !NORMAL_BUCKETS.some((x) => usedBuckets.has(x)));
+    S.srcMeta[s.key] = { adult, subs: subs.size };
+    out.set(SRC_PREFIX + s.key, { subs, sites: new Set([s.key]), src: s.key });
+  }
+}
+
+// 只按站自己的分类拆，不管它属于哪个大类（按源浏览要看到全部小项）
+function collectAllLeaves(classes, dropTypes) {
+  const byId = new Map(classes.map((c) => [c.id, c]));
+  const parents = new Set(classes.filter((c) => String(c.pid) !== '0').map((c) => c.pid));
+  const out = [];
+  for (const leaf of classes) {
+    if (!leaf.id || !leaf.name) continue;
+    if (parents.has(leaf.id)) continue;
+    if (dropTypes && dropTypes.indexOf(String(leaf.name).trim()) >= 0) continue;
+    if (SKIP.test(leaf.name)) continue;
+    out.push({ id: leaf.id, name: String(leaf.name).trim() });
+  }
   return out;
 }
 
@@ -354,11 +401,51 @@ function buildNav(active) {
     nav.append(a);
   };
   add('首页', null);
-  for (const name of ORDER) {
-    if (bucketHidden(name)) continue;
-    if (S.cats && !S.cats.get(name)) continue;
-    add(name, name);
+  // 分类导航全部撤掉，改成一个「源」按钮：鼠标移上去列出所有站点，分普通源/非普通源两组；
+  // 点某个站点就进它的独立页，页面里再按它自己的分类筛选。
+  const srcWrap = el('div', 'nav-item nav-src' + (act && String(act).startsWith(SRC_PREFIX) ? ' active' : ''));
+  srcWrap.append(el('span', 'src-label', '源 ▾'));
+  const panel = el('div', 'src-panel');
+  panel.append(el('div', 'src-panel-tip', '移到站点上点一下进入'));
+  const norm = [], priv = [];
+  for (const s of enabledSites()) {
+    const meta = (S.srcMeta || {})[s.key] || { adult: false };
+    if (!S.cats || !S.cats.get(SRC_PREFIX + s.key)) continue;
+    (meta.adult ? priv : norm).push(s);
   }
+  priv.sort((a, b) => (a.name > b.name ? 1 : -1));
+  norm.sort((a, b) => (a.name > b.name ? 1 : -1));
+  const group = (title, list) => {
+    if (!list.length) return;
+    const g = el('div', 'src-group');
+    g.append(el('div', 'src-group-t', title));
+    const box = el('div', 'src-list');
+    for (const s of list) {
+      const it = el('div', 'src-item', s.name);
+      it.title = s.api;
+      it.onclick = (ev) => {
+        ev.stopPropagation();
+        if (!S.cats) { toast('分类还在同步，稍等一下'); return; }
+        srcWrap.classList.remove('open');
+        renderBucket(SRC_PREFIX + s.key, '全部');
+      };
+      box.append(it);
+    }
+    g.append(box);
+    panel.append(g);
+  };
+  group('普通源', norm);
+  if (!bucketHidden('私享')) group('非普通源', priv);
+  srcWrap.append(panel);
+  // 侧栏本身 overflow:hidden，面板放在里面会被裁掉，所以改成 fixed 定位，展开时按按钮的实际位置摆
+  const placePanel = () => {
+    const r = srcWrap.getBoundingClientRect();
+    panel.style.left = Math.round(r.right + 10) + 'px';
+    panel.style.top = Math.round(r.top) + 'px';
+  };
+  srcWrap.addEventListener('mouseenter', placePanel);
+  srcWrap.onclick = () => { placePanel(); srcWrap.classList.toggle('open'); };
+  nav.append(srcWrap);
   updateResumeBtn();
 }
 
@@ -1184,7 +1271,13 @@ function subListFor(bucket) {
 }
 
 function renderBucket(bucket, sub, fromNav) {
-  if (bucketHidden(bucket)) { renderHome(true); return; }
+  const isSrc = String(bucket).startsWith(SRC_PREFIX);
+  if (!isSrc && bucketHidden(bucket)) { renderHome(true); return; }
+  if (isSrc) {
+    const key = String(bucket).slice(SRC_PREFIX.length);
+    const meta = (S.srcMeta || {})[key];
+    if (meta && meta.adult && bucketHidden('私享')) { renderHome(true); return; }
+  }
   if (!fromNav) navPush();
   S.view = 'bucket';
   S.curBucket = bucket;
@@ -1204,6 +1297,10 @@ function renderBucket(bucket, sub, fromNav) {
   view.append(topBar);
 
   const chips = el('div', 'chips');
+  if (isSrc) {
+    const s = siteByKey(String(bucket).slice(SRC_PREFIX.length));
+    view.append(el('div', 'hint-line', '按源浏览：' + (s ? s.name : '未知站点') + ' · 共 ' + b.subs.size + ' 个分类。这里只列这一个站的内容，不与其他站混排。'));
+  }
   const allChip = el('div', 'chip' + (sub === '全部' ? ' active' : ''), '全部');
   allChip.onclick = () => renderBucket(bucket, '全部');
   chips.append(allChip);
@@ -1219,7 +1316,7 @@ function renderBucket(bucket, sub, fromNav) {
   }
   // 「私享」这类小项特别多的分类：筛选条默认只占一行，鼠标移上去展开、移开收回，
   // 右侧的小标签写明当前选中的小项，免得收起后看不出自己在哪一格
-  if (enabledSites().some((x) => x.forceBucket === bucket) && chips.children.length > 14) {
+  if ((enabledSites().some((x) => x.forceBucket === bucket) || isSrc) && chips.children.length > 14) {
     const cur = (sub && sub !== '全部') ? sub : '全部';
     chips.classList.add('shrink');
     chips.setAttribute('data-tip', (chips.children.length - 1) + ' 个小项 · 当前：' + cur + ' · 移上来展开');
@@ -1530,7 +1627,10 @@ async function loadListMore() {
     L.more.append(el('div', 'loading', '已显示 ' + CAP + ' 条，换子分类或重新进入可以继续看'));
   }
   const subLabel = L.sub.startsWith('@site:') ? ('来源·' + ((siteByKey(L.sub.slice(6)) || {}).name || L.sub.slice(6))) : L.sub;
-  setStatus('分类：' + L.bucket + ' / ' + subLabel + ' · 已显示 ' + L.grid.children.length + ' 条');
+  const bucketLabel = String(L.bucket).startsWith(SRC_PREFIX)
+    ? ('源：' + ((siteByKey(String(L.bucket).slice(SRC_PREFIX.length)) || {}).name || '未知'))
+    : L.bucket;
+  setStatus(bucketLabel + ' / ' + subLabel + ' · 已显示 ' + L.grid.children.length + ' 条');
 }
 
 function spinner() {
