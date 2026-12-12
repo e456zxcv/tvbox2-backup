@@ -404,7 +404,12 @@ function buildNav(active) {
   // 分类导航全部撤掉，改成一个「源」按钮：鼠标移上去列出所有站点，分普通源/非普通源两组；
   // 点某个站点就进它的独立页，页面里再按它自己的分类筛选。
   const srcWrap = el('div', 'nav-item nav-src' + (act && String(act).startsWith(SRC_PREFIX) ? ' active' : ''));
-  srcWrap.append(el('span', 'src-label', '源 ▾'));
+  // 按钮左侧是四个小方块拼成的图标（Windows 徽标那种，2×2），右边跟文字 源
+  const srcIco = el('span', 'src-ico');
+  for (let i = 0; i < 4; i++) srcIco.append(el('i', ''));
+  const srcLabel = el('span', 'src-label');
+  srcLabel.append(srcIco, document.createTextNode('源'));
+  srcWrap.append(srcLabel);
   const panel = el('div', 'src-panel');
   panel.append(el('div', 'src-panel-tip', '移到站点上点一下进入'));
   const norm = [], priv = [];

@@ -1234,3 +1234,16 @@ body { overflow: hidden; }
   border-color: var(--accent, #ef7aa0);
   transform: translateY(-1px);
 }
+/* 「源」按钮左侧的四个小方块图标（Windows 徽标那种 2×2） */
+.sidebar .nav-src .src-label { display: inline-flex; align-items: center; gap: 7px; }
+.src-ico {
+  display: grid; grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(2, 1fr);
+  gap: 2px; width: 13px; height: 13px; flex: 0 0 auto;
+}
+.src-ico i {
+  display: block; background: currentColor; border-radius: 1.5px; opacity: .85;
+  transition: opacity .14s ease, background .14s ease;
+}
+.sidebar .nav-src:hover .src-ico i,
+.sidebar .nav-src.open .src-ico i,
+.sidebar .nav-src.active .src-ico i { opacity: 1; background: var(--accent, #ef7aa0); }
