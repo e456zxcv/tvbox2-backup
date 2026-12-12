@@ -1202,3 +1202,35 @@ body { overflow: hidden; }
 .src-panel { min-width: 430px; max-width: 470px; }
 .src-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px 4px; }
 .src-item { padding: 6px 6px; text-align: center; }
+/* 药丸型按钮：源按钮 + 面板里的站点按钮 */
+.sidebar .nav-src {
+  border-radius: 999px;
+  padding: 7px 16px;
+  border: 1px solid var(--line2, rgba(255,255,255,.14));
+  background: var(--panel2, rgba(255,255,255,.05));
+  transition: background .14s ease, border-color .14s ease, box-shadow .14s ease;
+}
+.sidebar .nav-src:hover,
+.sidebar .nav-src.open {
+  border-color: var(--accent, #ef7aa0);
+  box-shadow: 0 0 0 3px var(--accent-soft, rgba(239,122,160,.16));
+}
+.sidebar .nav-src.active {
+  border-color: var(--accent, #ef7aa0);
+  background: var(--accent-soft, rgba(239,122,160,.18));
+}
+
+.src-list { gap: 6px 6px; }
+.src-item {
+  border-radius: 999px;
+  padding: 6px 8px;
+  border: 1px solid var(--line, rgba(255,255,255,.1));
+  background: var(--panel2, rgba(255,255,255,.04));
+  font-size: 12.5px;
+  transition: background .14s ease, border-color .14s ease, color .14s ease, transform .12s ease;
+}
+.src-item:hover {
+  background: var(--accent-soft, rgba(239,122,160,.18));
+  border-color: var(--accent, #ef7aa0);
+  transform: translateY(-1px);
+}
