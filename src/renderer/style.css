@@ -1252,3 +1252,14 @@ body { overflow: hidden; }
 .latest-title { font-size: 22px; font-weight: 700; letter-spacing: .5px; }
 .latest-sub { margin-top: 6px; font-size: 12.5px; color: var(--muted); line-height: 1.7; }
 .latest-head + .chips { margin-top: 10px; }
+/* 胶片图标：尺寸跟文字齐平，颜色跟主题色（粉主题就是软件那个粉） */
+.sidebar .nav-src .src-ico {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; flex: 0 0 auto;
+  color: var(--accent);
+  transition: color .14s ease, transform .14s ease;
+}
+.src-ico svg { width: 100%; height: 100%; display: block; }
+.sidebar .nav-src:hover .src-ico,
+.sidebar .nav-src.open .src-ico { color: var(--accent2); transform: scale(1.06); }
+.sidebar .nav-src .src-ico i { display: none; }

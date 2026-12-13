@@ -406,9 +406,16 @@ function buildNav(active) {
   // 分类导航全部撤掉，改成一个「源」按钮：鼠标移上去列出所有站点，分普通源/非普通源两组；
   // 点某个站点就进它的独立页，页面里再按它自己的分类筛选。
   const srcWrap = el('div', 'nav-item nav-src' + (act && String(act).startsWith(SRC_PREFIX) ? ' active' : ''));
-  // 按钮左侧是四个小方块拼成的图标（Windows 徽标那种，2×2），右边跟文字 源
+  // 图标：一个胶片画框（外框 + 四角齿孔），颜色跟主题色走，粉色主题下就是软件那个粉
   const srcIco = el('span', 'src-ico');
-  for (let i = 0; i < 4; i++) srcIco.append(el('i', ''));
+  srcIco.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">'
+    + '<rect x="1.7" y="3.2" width="12.6" height="9.6" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/>'
+    + '<circle cx="4.5" cy="5.4" r="0.85" fill="currentColor"/>'
+    + '<circle cx="11.5" cy="5.4" r="0.85" fill="currentColor"/>'
+    + '<circle cx="4.5" cy="10.6" r="0.85" fill="currentColor"/>'
+    + '<circle cx="11.5" cy="10.6" r="0.85" fill="currentColor"/>'
+    + '<path d="M6.8 6.4 10 8l-3.2 1.6z" fill="currentColor"/>'
+    + '</svg>';
   const srcLabel = el('span', 'src-label');
   srcLabel.append(srcIco, document.createTextNode('源'));
   srcWrap.append(srcLabel);
