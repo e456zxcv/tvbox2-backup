@@ -1,8 +1,9 @@
 {
-  "name": "tvbox2",
-  "version": "0.3.20",
+  "name": "kuihua-player",
+  "version": "0.3.21",
   "private": true,
-  "description": "影视聚合桌面客户端（自建版）",
+  "productName": "葵花播放器",
+  "description": "葵花播放器（自建影视聚合客户端）",
   "main": "src/main.js",
   "scripts": {
     "start": "electron ."

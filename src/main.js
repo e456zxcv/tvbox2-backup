@@ -768,7 +768,7 @@ function createWindow() {
     minWidth: 1000,
     minHeight: 640,
     backgroundColor: '#0d1017',
-    title: 'TVBox 2',
+    title: '葵花播放器',
     icon: path.join(__dirname, 'assets', 'icon.ico'),
     show: false,
     autoHideMenuBar: true,
@@ -954,4 +954,5 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
+
 

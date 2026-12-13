@@ -27,8 +27,8 @@ Copy-Item (Join-Path $root 'src') $app -Recurse -Force
 Remove-Item (Join-Path $app 'src\sites.local.json') -Force -ErrorAction SilentlyContinue
 $pkg = Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
 $pkg2 = [ordered]@{
-  name         = 'tvbox2'
-  productName  = 'TVBox 2'
+  name         = 'kuihua-player'
+  productName  = '葵花播放器'
   version      = $pkg.version
   description  = $pkg.description
   main         = 'src/main.js'
@@ -38,14 +38,14 @@ $pkg2 | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $app 'package.json') -E
 
 Write-Host '改名主程序…'
 if (Test-Path (Join-Path $dist 'electron.exe')) {
-  Move-Item (Join-Path $dist 'electron.exe') (Join-Path $dist 'TVBox 2.exe') -Force
+  Move-Item (Join-Path $dist 'electron.exe') (Join-Path $dist '葵花播放器.exe') -Force
 }
 
 # 换 exe 内嵌图标（粉色播放图标），好让资源管理器/桌面快捷方式也显示
 $setIcon = Join-Path $root 'tools\set_icon.js'
 if ((Test-Path $setIcon) -and (Test-Path (Join-Path $root 'node_modules\resedit'))) {
   Write-Host '替换程序图标…'
-  try { & node $setIcon (Join-Path $dist 'TVBox 2.exe') } catch { Write-Host ('图标替换失败：' + $_.Exception.Message) }
+  try { & node $setIcon (Join-Path $dist '葵花播放器.exe') } catch { Write-Host ('图标替换失败：' + $_.Exception.Message) }
 }
 
 $size = [math]::Round(((Get-ChildItem $dist -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
@@ -55,12 +55,12 @@ Write-Host "目录大小：$size MB"
 $installBat = @'
 @echo off
 setlocal
-set "DST=%LOCALAPPDATA%\TVBox 2"
-echo Installing TVBox 2 to "%DST%" ...
+set "DST=%LOCALAPPDATA%\葵花播放器"
+echo Installing Kuihua Player to "%DST%" ...
 if not exist "%DST%" mkdir "%DST%"
 xcopy "%~dp0*" "%DST%\" /E /I /Y /Q >nul
-powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\TVBox 2.lnk');$s.TargetPath='%DST%\TVBox 2.exe';$s.WorkingDirectory='%DST%';$s.IconLocation='%DST%\TVBox 2.exe,0';$s.Save()"
-if exist "%DST%\TVBox 2.exe" (echo Done. Starting... & start "" "%DST%\TVBox 2.exe") else (echo Install failed.)
+powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\葵花播放器.lnk');$s.TargetPath='%DST%\葵花播放器.exe';$s.WorkingDirectory='%DST%';$s.IconLocation='%DST%\葵花播放器.exe,0';$s.Save()"
+if exist "%DST%\葵花播放器.exe" (echo Done. Starting... & start "" "%DST%\葵花播放器.exe") else (echo Install failed.)
 endlocal
 '@
 Set-Content -LiteralPath (Join-Path $dist 'install.bat') -Value $installBat -Encoding ascii
@@ -75,5 +75,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($dist, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 $zs = [math]::Round(((Get-Item $zip).Length / 1MB), 1)
 Write-Host "安装包：$zip  ($zs MB)"
+
+
 
 
