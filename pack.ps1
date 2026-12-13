@@ -41,6 +41,13 @@ if (Test-Path (Join-Path $dist 'electron.exe')) {
   Move-Item (Join-Path $dist 'electron.exe') (Join-Path $dist 'TVBox 2.exe') -Force
 }
 
+# 换 exe 内嵌图标（粉色播放图标），好让资源管理器/桌面快捷方式也显示
+$setIcon = Join-Path $root 'tools\set_icon.js'
+if ((Test-Path $setIcon) -and (Test-Path (Join-Path $root 'node_modules\resedit'))) {
+  Write-Host '替换程序图标…'
+  try { & node $setIcon (Join-Path $dist 'TVBox 2.exe') } catch { Write-Host ('图标替换失败：' + $_.Exception.Message) }
+}
+
 $size = [math]::Round(((Get-ChildItem $dist -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
 Write-Host "目录大小：$size MB"
 
@@ -52,7 +59,7 @@ set "DST=%LOCALAPPDATA%\TVBox 2"
 echo Installing TVBox 2 to "%DST%" ...
 if not exist "%DST%" mkdir "%DST%"
 xcopy "%~dp0*" "%DST%\" /E /I /Y /Q >nul
-powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\TVBox 2.lnk');$s.TargetPath='%DST%\TVBox 2.exe';$s.WorkingDirectory='%DST%';$s.Save()"
+powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop')+'\TVBox 2.lnk');$s.TargetPath='%DST%\TVBox 2.exe';$s.WorkingDirectory='%DST%';$s.IconLocation='%DST%\TVBox 2.exe,0';$s.Save()"
 if exist "%DST%\TVBox 2.exe" (echo Done. Starting... & start "" "%DST%\TVBox 2.exe") else (echo Install failed.)
 endlocal
 '@

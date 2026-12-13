@@ -769,6 +769,7 @@ function createWindow() {
     minHeight: 640,
     backgroundColor: '#0d1017',
     title: 'TVBox 2',
+    icon: path.join(__dirname, 'assets', 'icon.ico'),
     show: false,
     autoHideMenuBar: true,
     webPreferences: {
