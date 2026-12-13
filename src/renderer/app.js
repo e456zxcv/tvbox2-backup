@@ -400,7 +400,9 @@ function buildNav(active) {
     };
     nav.append(a);
   };
-  add('首页', null);
+  const latestItem = el('div', 'nav-item' + (act === 'latest' ? ' active' : ''), '最新');
+  latestItem.onclick = () => { if (!S.cfg) return; renderLatest(); };
+  nav.append(latestItem);
   // 分类导航全部撤掉，改成一个「源」按钮：鼠标移上去列出所有站点，分普通源/非普通源两组；
   // 点某个站点就进它的独立页，页面里再按它自己的分类筛选。
   const srcWrap = el('div', 'nav-item nav-src' + (act && String(act).startsWith(SRC_PREFIX) ? ' active' : ''));
@@ -822,27 +824,136 @@ async function renderHomeRows(inner) {
   if (supplemented) paintAll();
 }
 
-function renderHome(fromNav) {
-  S.view = 'home';
-  if (!fromNav) S.nav = [];
+/* ---------------- 最新更新（跨源聚合落地页，替代原首页） ---------------- */
+const LATEST_CAP = 300;
+function latestBucketOf(it) {
+  let b = bucketOf(it.typeName);
+  if (!b && isMovieType(it.typeName)) b = '电影';
+  return b || '其他';
+}
+
+function renderLatest(fromNav) {
+  if (!fromNav) navPush();
+  S.view = 'latest';
   S.curBucket = null; S.curSub = null; S.curKw = null;
   const view = $('#view');
   clear(view);
   view.onscroll = null;
-  view.classList.add('home-view');
-  buildNav(null);
-  setStatus('分类就绪：' + ((S.cfg && S.cfg.sites) ? S.cfg.sites.filter((s) => s.enabled !== false).length : 0) + ' 个站点');
+  view.classList.remove('home-view');
+  buildNav('latest');
 
-  const hero = el('div', 'hero');
-  hero.id = 'hero';
-  hero.append(el('div', 'hero-empty', '正在挑选今日推荐…'));
-  view.append(hero);
+  const head = el('div', 'latest-head');
+  head.append(el('div', 'latest-title', '最新更新'));
+  head.append(el('div', 'latest-sub', '所有已启用源的最新上架，时间倒序，同名只留一条；滚到底自动往下翻。想只看某一个站，点左边「源」。'));
+  view.append(head);
 
-  const inner = el('div', 'home-inner');
-  view.append(inner);
+  const chips = el('div', 'chips');
+  view.append(chips);
+  const grid = el('div', 'grid');
+  view.append(grid);
+  const more = el('div', 'loading', '');
+  view.append(more);
 
-  renderHomeRows(inner);
-  homeItems(false).then((items) => { if (S.view === 'home' && $('#hero')) fillHero($('#hero'), items); });
+  const st = { page: 0, loading: false, done: false, seen: new Set(), seenName: new Set(), items: [], grid, more, filter: '全部', chips };
+  S.latest = st;
+  paintLatestChips(st);
+  paintLatestGrid(st);
+  attachScroll();
+  loadLatestMore(st);
+}
+
+function paintLatestChips(st) {
+  clear(st.chips);
+  const counts = new Map();
+  for (const x of st.items) {
+    const b = latestBucketOf(x.it);
+    counts.set(b, (counts.get(b) || 0) + 1);
+  }
+  const mk = (label, key) => {
+    const c = el('div', 'chip' + (st.filter === key ? ' active' : ''), label);
+    if (counts.get(key)) c.append(el('span', 'c', String(counts.get(key))));
+    c.onclick = () => { st.filter = key; paintLatestChips(st); paintLatestGrid(st); };
+    st.chips.append(c);
+  };
+  mk('全部', '全部');
+  for (const name of ORDER) if (counts.get(name)) mk(name, name);
+  if (counts.get('其他')) mk('其他', '其他');
+}
+
+function paintLatestGrid(st) {
+  clear(st.grid);
+  const list = st.items.filter((x) => st.filter === '全部' || latestBucketOf(x.it) === st.filter);
+  for (const x of list.slice(0, LATEST_CAP)) {
+    st.grid.append(movieCard(x.it, x.site, () => openDetail(x.site, x.it)));
+  }
+  if (!list.length) st.grid.append(el('div', 'empty', st.done ? '这个筛选下暂时没有条目' : '正在取内容…'));
+}
+
+async function loadLatestMore(st) {
+  const L = st || S.latest;
+  if (!L || L.loading || L.done) return;
+  L.loading = true;
+  const p = L.page + 1;
+  L.page = p;
+  L.more.textContent = '';
+  L.more.append(spinner(), document.createTextNode(p === 1 ? ' 正在扫各站最新上架…' : (' 正在翻第 ' + p + ' 页…')));
+  const sites = enabledSites();
+  // 有的站一条请求能挂到 20 秒，全部 await 就等于让最慢的那个决定首屏时间。
+  // 这里给每个站一根死线，到点先返回「这条没赶上」，其余的照常聚合。
+  const deadline = p === 1 ? 9000 : 12000;
+  const res = await Promise.all(sites.map(async (s) => ({
+    s,
+    r: await Promise.race([
+      api.page({ api: s.api, page: p }),
+      new Promise((resolve) => setTimeout(() => resolve({ ok: false, error: '超时未回' }), deadline)),
+    ]),
+  })));
+  const batch = [];
+  let okCount = 0;
+  let exhausted = 0;
+  for (const { s, r } of res) {
+    if (!r.ok) { exhausted += 1; continue; }
+    okCount += 1;
+    if (r.pagecount && p >= r.pagecount) exhausted += 1;
+    for (const it of (r.items || []).slice(0, 15)) {
+      if (adultBlocked(it)) continue;
+      const bk = latestBucketOf(it);
+      if (bucketHidden(bk)) continue;                 // 屏蔽开着时，成人向的分类连条目都不进这个页
+      if (sportLeak(bk, it)) continue;
+      const key = s.key + '|' + it.id;
+      if (L.seen.has(key)) continue;
+      L.seen.add(key);
+      const nm = String(it.name || '').replace(/\s+/g, '');
+      if (nm && L.seenName.has(nm)) continue;      // 同一部片各站都有，只留先到的那条
+      if (nm) L.seenName.add(nm);
+      batch.push({ it, site: s, ord: String(it.time || it.pubdate || '') });
+    }
+  }
+  batch.sort((a, b) => (a.ord < b.ord ? 1 : (a.ord > b.ord ? -1 : 0)));
+  for (const x of batch) L.items.push(x);
+  paintLatestChips(L);
+  paintLatestGrid(L);
+
+  const shown = L.grid.children.length;
+  if (!okCount) {
+    L.done = true;
+    L.more.textContent = '';
+    L.more.append(el('div', 'empty', '所有站点都没响应，去「设置 → 站点」看接口状态'));
+  } else if (!batch.length || exhausted >= okCount || shown >= LATEST_CAP || p >= 12) {
+    L.done = true;
+    L.more.textContent = '';
+    L.more.append(el('div', 'loading', '已经到底了 · 共 ' + L.items.length + ' 条'));
+  } else {
+    L.more.textContent = '';
+    L.more.append(el('div', 'loading', '滚动继续加载 · 已显示 ' + L.items.length + ' 条'));
+  }
+  L.loading = false;
+  setStatus('最新更新：已扫 ' + okCount + '/' + sites.length + ' 个源 · 第 ' + p + ' 页 · 共 ' + L.items.length + ' 条');
+}
+
+// 原首页（大图 + 轨道）已停用，统一改到「最新更新」；这里只留一个转发，别处调用 renderHome 的地方照旧
+function renderHome(fromNav) {
+  renderLatest(fromNav);
 }
 
 function renderFavGrid(grid) {
@@ -1658,6 +1769,7 @@ function attachScroll() {
     lastCheck = now;
     if (view.scrollTop + view.clientHeight >= view.scrollHeight - 400) {
       if (S.view === 'bucket' && S.list) loadListMore();
+      if (S.view === 'latest' && S.latest) loadLatestMore();
       if (S.view === 'bucket' && S.kw) loadKwMore();
       if (S.view === 'search' && S.search) loadSearchMore();
     }

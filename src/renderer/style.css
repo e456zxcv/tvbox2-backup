@@ -1247,3 +1247,8 @@ body { overflow: hidden; }
 .sidebar .nav-src:hover .src-ico i,
 .sidebar .nav-src.open .src-ico i,
 .sidebar .nav-src.active .src-ico i { opacity: 1; background: var(--accent, #ef7aa0); }
+/* 「最新更新」落地页的标题区 */
+.latest-head { padding: 18px 4px 6px; }
+.latest-title { font-size: 22px; font-weight: 700; letter-spacing: .5px; }
+.latest-sub { margin-top: 6px; font-size: 12.5px; color: var(--muted); line-height: 1.7; }
+.latest-head + .chips { margin-top: 10px; }
