@@ -22,4 +22,9 @@ contextBridge.exposeInMainWorld('api', {
   ghPackApply: () => ipcRenderer.invoke('gh:packApply'),
   onPackProgress: (fn) => { ipcRenderer.on('gh:packProgress', (_e, d) => fn(d)); },
   relaunch: () => ipcRenderer.invoke('app:relaunch'),
+  proxyGet: () => ipcRenderer.invoke('net:proxyGet'),
+  proxySet: (p) => ipcRenderer.invoke('net:proxySet', p || {}),
+  proxyTest: (addr) => ipcRenderer.invoke('net:proxyTest', { addr }),
+  coreRestart: () => ipcRenderer.invoke('net:coreRestart'),
+  coreStop: () => ipcRenderer.invoke('net:coreStop'),
 });

@@ -7,3 +7,5 @@ resources/
 dist/
 TVBox2-*.zip
 src/sites.local.json
+core/
+

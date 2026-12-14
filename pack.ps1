@@ -25,6 +25,16 @@ New-Item -ItemType Directory -Path $app -Force | Out-Null
 Copy-Item (Join-Path $root 'src') $app -Recurse -Force
 # 包内绝不能带本机站点列表，否则等于把片源又发出去
 Remove-Item (Join-Path $app 'src\sites.local.json') -Force -ErrorAction SilentlyContinue
+
+# 内置加速内核：放在 exe 同级 core\mihomo.exe，主进程按 exeDir\core 找
+$coreSrc = Join-Path $root 'core\mihomo.exe'
+if (Test-Path $coreSrc) {
+  Write-Host '复制内置内核…'
+  New-Item -ItemType Directory -Path (Join-Path $dist 'core') -Force | Out-Null
+  Copy-Item $coreSrc (Join-Path $dist 'core\mihomo.exe') -Force
+} else {
+  Write-Host '警告：core\mihomo.exe 不存在，安装包将没有内置加速'
+}
 $pkg = Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
 $pkg2 = [ordered]@{
   name         = 'kuihua-player'

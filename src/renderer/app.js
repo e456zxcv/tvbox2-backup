@@ -985,7 +985,9 @@ async function loadLatestMore(st) {
   const sites = p === 1 ? orderByHealth(all) : all;
   const skipped = p === 1 ? sites.filter((s) => healthSkip(s.key)) : [];
   const use = sites.filter((s) => skipped.indexOf(s) < 0);
-  const deadline = p === 1 ? 6000 : 12000;
+  // 首屏每站死线：开加速时被墙站要「直连探测 + 走内核」，6 秒根本不够，放宽到 10 秒。
+  // 快的站照样是「边到边画」先上图，慢站只是补得晚一点，不影响首屏。
+  const deadline = p === 1 ? 10000 : 12000;
 
   let okCount = 0;
   let exhausted = skipped.length;
@@ -2877,7 +2879,7 @@ function startPlay(video, url, info) {
 }
 
 /* ---------------- 设置 ---------------- */
-function renderSettings(fromNav) {
+async function renderSettings(fromNav) {
   if (!fromNav) navPush();
   S.view = 'settings';
   const view = $('#view');
@@ -2918,6 +2920,80 @@ function renderSettings(fromNav) {
   themeBox.append(themeLab, themeSel, swatch);
   view.append(themeBox);
   view.append(el('div', 'loading', '切换后立即生效并写入配置，下次启动还是这个配色。'));
+
+  /* ---- 网络加速（内置内核） ---- */
+  view.append(el('div', 'section-title', '网络加速'));
+  const px = await api.proxyGet();
+  const pxBox = el('div', 'theme-box');
+  const pxOn = el('input');
+  pxOn.type = 'checkbox';
+  pxOn.checked = !!px.on;
+  const pxOnLab = el('label', '', '启用网络加速（内置内核，随播放器一起开关）');
+  pxOnLab.prepend(pxOn);
+
+  const pxPort = el('input');
+  pxPort.type = 'number';
+  pxPort.value = px.port || 17897;
+  pxPort.style.cssText = 'width:96px;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg2);color:var(--txt)';
+  const pxPortLab = el('label', '', '本地端口 ');
+  pxPortLab.style.cssText = 'color:var(--dim)';
+  pxPortLab.append(pxPort);
+
+  const pxSub = el('input');
+  pxSub.type = 'text';
+  pxSub.placeholder = '订阅地址（clash 格式），填一次就行';
+  pxSub.value = px.sub || '';
+  pxSub.style.cssText = 'flex:1;min-width:420px;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg2);color:var(--txt)';
+
+  const pxSave = el('button', 'btn primary', '保存并应用');
+  const pxTest = el('button', 'btn ghost', '测试连接');
+  const pxStat = el('span', 'loading', '');
+  const pxMsg = el('div', 'loading', '');
+
+  pxBox.append(pxOnLab, pxPortLab, pxSave, pxTest, pxStat);
+  pxBox.style.cssText += ';flex-wrap:wrap;gap:10px;align-items:center';
+  view.append(pxBox);
+  const pxSubRow = el('div');
+  pxSubRow.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px';
+  pxSubRow.append(pxSub);
+  view.append(pxSubRow, pxMsg);
+
+  const paintStat = (r) => {
+    pxStat.textContent = r.on ? (r.core ? '● 内核运行中 · 端口 ' + (r.port || 17897) : '● 已开启（内核未运行）') : '○ 未启用';
+    pxStat.style.color = r.core ? 'var(--ok, #48c774)' : 'var(--dim)';
+  };
+  paintStat({ ...px, core: px.core });
+  pxMsg.textContent = px.hasCore
+    ? '打开后播放器自己起内核，不用另开代理软件；关掉播放器内核跟着退出。'
+    : '缺少内核文件 core\\mihomo.exe，内置加速不可用（把该文件放到播放器目录的 core 文件夹里）。';
+
+  pxSave.onclick = async () => {
+    pxSave.disabled = true;
+    pxMsg.textContent = '正在应用…';
+    const r = await api.proxySet({
+      on: pxOn.checked,
+      mode: 'builtin',
+      addr: '',
+      port: parseInt(pxPort.value, 10) || 17897,
+      sub: pxSub.value.trim(),
+    });
+    pxSave.disabled = false;
+    const now = await api.proxyGet();
+    paintStat(now);
+    pxMsg.textContent = r.ok
+      ? (now.core ? '已启用，采集站请求走 127.0.0.1:' + now.port + '（立即生效，不用重启）' : '已保存，但内核没起来，检查订阅地址')
+      : '保存失败：' + r.error;
+    toast(r.ok && now.core ? '网络加速已开启' : (r.ok ? '已保存' : '保存失败'));
+  };
+  pxTest.onclick = async () => {
+    pxMsg.textContent = '正在测速…（首次要等内核起来，10 秒左右）';
+    const r = await api.proxyTest('');
+    const lines = (r.results || []).map((x) => x.name + '：' + (x.status ? ('HTTP ' + x.status + '，' + x.ms + 'ms') : (x.error || '失败')));
+    pxMsg.textContent = (r.ok ? '通了。' : '不通。') + ' ' + lines.join('；');
+    const now = await api.proxyGet();
+    paintStat(now);
+    toast(r.ok ? '加速可用' : '加速不通');
+  };
 
   siteBlock();   // 接口列表放在最前面，进来就能关掉不用的站
 
