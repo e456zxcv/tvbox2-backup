@@ -218,7 +218,9 @@ const S = {
   search: null,
   player: null,
   nav: [],          // 浏览历史栈（返回上一页用）
+  health: {},       // siteKey -> {ok, ms, fails, ts}：上次响应速度，用来排顺序/跳过死站
 };
+loadHealth();
 // 屏蔽开启时，挂在「福利 / 私享 / 暗格」下的源一律不参与聚合、搜索和首页——它们是成人站的来路
 // （以前只是把入口藏起来，站点还在照常被搜，所以体育里的 UFC 一搜就把成人片带出来了）
 const HIDDEN_BUCKETS = ['福利', '私享', '暗格'];
@@ -262,14 +264,32 @@ async function boot() {
 
 async function refreshCates(silent = true) {
   const sites = enabledSites();
-  setStatus('正在同步 ' + sites.length + ' 个站点的分类…');
-  await Promise.all(sites.map(async (s) => {
-    const r = await api.cates(s.api);
+  // 分类同步也照健康记录走：快的先发，刚判死的直接跳过（下次启动才再试）
+  const ordered = orderByHealth(sites);
+  const skipped = ordered.filter((s) => healthSkip(s.key));
+  for (const s of skipped) S.catesOk[s.key] = S.catesOk[s.key] || { ok: false, error: '上次连不上，暂时跳过' };
+  const use = ordered.filter((s) => skipped.indexOf(s) < 0);
+  setStatus('正在同步 ' + use.length + ' 个站点的分类…');
+  await Promise.all(use.map(async (s) => {
+    const t0 = performance.now();
+    // 主进程那边分类请求最坏要 40 秒（20 秒 × 2 次重试），这里统一给 7 秒，
+    // 到点就当它没回，别让整个「分类就绪」卡在几个死站上
+    let r;
+    try {
+      r = await Promise.race([
+        api.cates(s.api),
+        new Promise((res) => setTimeout(() => res({ ok: false, error: '超时未回' }), 7000)),
+      ]);
+    } catch (e) {
+      r = { ok: false, error: e.message };
+    }
+    healthMark(s.key, !!(r && r.ok), performance.now() - t0);
     S.catesOk[s.key] = r;
   }));
   S.cats = buildCats();
   const bad = Object.entries(S.catesOk).filter(([, v]) => !v.ok);
-  setStatus('分类就绪：' + sites.length + ' 个站点' + (bad.length ? ('，' + bad.length + ' 个不可用：' + bad.map(([k]) => (siteByKey(k) || {}).name || k).join('、') + '（' + (bad[0][1].error || '') + '）') : ''));
+  setStatus('分类就绪：' + (use.length - use.filter((s) => !(S.catesOk[s.key] || {}).ok).length) + ' 个站点'
+    + (bad.length ? ('，' + bad.length + ' 个暂不可用：' + bad.map(([k]) => (siteByKey(k) || {}).name || k).join('、')) : ''));
   if (!silent) renderHome();
 }
 
@@ -857,10 +877,17 @@ function renderLatest(fromNav) {
   const more = el('div', 'loading', '');
   view.append(more);
 
-  const st = { page: 0, loading: false, done: false, seen: new Set(), seenName: new Set(), items: [], grid, more, filter: '全部', chips };
+  const st = { page: 0, loading: false, done: false, seen: new Set(), seenName: new Set(), items: [], raw: [], grid, more, filter: '全部', chips };
   S.latest = st;
-  paintLatestChips(st);
-  paintLatestGrid(st);
+  // 上次扫的结果先摆上去，开机不再面对一片空白
+  const cache = readLatestCache();
+  if (cache) {
+    st.raw = cache.items.map((x) => ({ it: x.it, site: siteByKey(x.k) || { key: x.k, name: x.k, api: '' }, ord: x.ord || '' })).filter((x) => x.site.api);
+    mergeLatest(st);
+  } else {
+    paintLatestChips(st);
+    paintLatestGrid(st);
+  }
   attachScroll();
   loadLatestMore(st);
 }
@@ -892,6 +919,58 @@ function paintLatestGrid(st) {
   if (!list.length) st.grid.append(el('div', 'empty', st.done ? '这个筛选下暂时没有条目' : '正在取内容…'));
 }
 
+/* ---------------- 站点健康记录（谁慢、谁连不上） ----------------
+   记录存在 localStorage：哪个站响应多少毫秒、连续失败几次。
+   聚合类任务（最新页、分类同步）靠它排顺序、跳过刚失败的站，
+   免得每次开机都去等那几个 20 秒还不回的。 */
+const HEALTH_KEY = 'kuihua.siteHealth';
+const HEALTH_SKIP_MS = 30 * 60 * 1000;      // 判死之后 30 分钟内不再等它
+const LATEST_CACHE_KEY = 'kuihua.latestCache';
+
+function loadHealth() {
+  try { S.health = JSON.parse(localStorage.getItem(HEALTH_KEY) || '{}') || {}; } catch (e) { S.health = {}; }
+}
+function saveHealth() {
+  try { localStorage.setItem(HEALTH_KEY, JSON.stringify(S.health || {})); } catch (e) { /* ignore */ }
+}
+function healthMark(key, ok, ms) {
+  S.health = S.health || {};
+  const prev = S.health[key] || {};
+  S.health[key] = ok
+    ? { ok: true, ms: Math.round(ms || 0), fails: 0, ts: Date.now() }
+    : { ok: false, ms: Math.round(ms || 0), fails: (prev.ok === false ? (prev.fails || 1) : 0) + 1, ts: Date.now() };
+  saveHealth();
+}
+function healthSkip(key) {
+  const h = (S.health || {})[key];
+  if (!h || h.ok !== false) return false;
+  return (h.fails || 1) >= 2 && (Date.now() - h.ts) < HEALTH_SKIP_MS;
+}
+function orderByHealth(sites) {
+  const rank = (s) => {
+    const h = (S.health || {})[s.key];
+    if (!h) return 4000;                    // 没记录的按普通速度排
+    if (h.ok === false) return 99999;
+    return Math.min(60000, h.ms || 3000);
+  };
+  return sites.slice().sort((a, b) => rank(a) - rank(b));
+}
+
+function readLatestCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem(LATEST_CACHE_KEY) || 'null');
+    if (!c || !Array.isArray(c.items) || !c.items.length) return null;
+    if (Date.now() - (c.ts || 0) > 6 * 3600 * 1000) return null;
+    return c;
+  } catch (e) { return null; }
+}
+function writeLatestCache(items) {
+  try {
+    const slim = items.slice(0, 240).map((x) => ({ k: x.site.key, it: x.it, ord: x.ord }));
+    localStorage.setItem(LATEST_CACHE_KEY, JSON.stringify({ ts: Date.now(), items: slim }));
+  } catch (e) { /* 存不下就不存，不影响功能 */ }
+}
+
 async function loadLatestMore(st) {
   const L = st || S.latest;
   if (!L || L.loading || L.done) return;
@@ -900,49 +979,59 @@ async function loadLatestMore(st) {
   L.page = p;
   L.more.textContent = '';
   L.more.append(spinner(), document.createTextNode(p === 1 ? ' 正在扫各站最新上架…' : (' 正在翻第 ' + p + ' 页…')));
-  const sites = enabledSites();
-  // 有的站一条请求能挂到 20 秒，全部 await 就等于让最慢的那个决定首屏时间。
-  // 这里给每个站一根死线，到点先返回「这条没赶上」，其余的照常聚合。
-  const deadline = p === 1 ? 9000 : 12000;
-  const res = await Promise.all(sites.map(async (s) => ({
-    s,
-    r: await Promise.race([
-      api.page({ api: s.api, page: p }),
-      new Promise((resolve) => setTimeout(() => resolve({ ok: false, error: '超时未回' }), deadline)),
-    ]),
-  })));
-  const batch = [];
+
+  // 第一页按已知速度排队：快的先发、慢的排后面；连续失败的站直接不等
+  const all = enabledSites();
+  const sites = p === 1 ? orderByHealth(all) : all;
+  const skipped = p === 1 ? sites.filter((s) => healthSkip(s.key)) : [];
+  const use = sites.filter((s) => skipped.indexOf(s) < 0);
+  const deadline = p === 1 ? 6000 : 12000;
+
   let okCount = 0;
-  let exhausted = 0;
-  for (const { s, r } of res) {
-    if (!r.ok) { exhausted += 1; continue; }
+  let exhausted = skipped.length;
+  let paintTimer = 0;
+  const schedulePaint = () => {
+    if (paintTimer) return;
+    paintTimer = setTimeout(() => {
+      paintTimer = 0;
+      if (S.latest !== L) return;
+      mergeLatest(L);
+    }, 160);
+  };
+
+  await Promise.all(use.map(async (s) => {
+    const t0 = performance.now();
+    let r;
+    try {
+      r = await Promise.race([
+        api.page({ api: s.api, page: p }),
+        new Promise((res) => setTimeout(() => res({ ok: false, error: '超时未回' }), deadline)),
+      ]);
+    } catch (e) {
+      r = { ok: false, error: e.message };
+    }
+    healthMark(s.key, !!(r && r.ok), performance.now() - t0);
+    if (!r || !r.ok) { exhausted += 1; return; }
     okCount += 1;
     if (r.pagecount && p >= r.pagecount) exhausted += 1;
+    L.raw = L.raw || [];
     for (const it of (r.items || []).slice(0, 15)) {
       if (adultBlocked(it)) continue;
       const bk = latestBucketOf(it);
       if (bucketHidden(bk)) continue;                 // 屏蔽开着时，成人向的分类连条目都不进这个页
       if (sportLeak(bk, it)) continue;
-      const key = s.key + '|' + it.id;
-      if (L.seen.has(key)) continue;
-      L.seen.add(key);
-      const nm = String(it.name || '').replace(/\s+/g, '');
-      if (nm && L.seenName.has(nm)) continue;      // 同一部片各站都有，只留先到的那条
-      if (nm) L.seenName.add(nm);
-      batch.push({ it, site: s, ord: String(it.time || it.pubdate || '') });
+      L.raw.push({ it, site: s, ord: String(it.time || it.pubdate || '') });
     }
-  }
-  batch.sort((a, b) => (a.ord < b.ord ? 1 : (a.ord > b.ord ? -1 : 0)));
-  for (const x of batch) L.items.push(x);
-  paintLatestChips(L);
-  paintLatestGrid(L);
+    schedulePaint();                                   // 谁先回来谁先上图，不等最慢的
+  }));
 
+  mergeLatest(L);
   const shown = L.grid.children.length;
   if (!okCount) {
     L.done = true;
     L.more.textContent = '';
     L.more.append(el('div', 'empty', '所有站点都没响应，去「设置 → 站点」看接口状态'));
-  } else if (!batch.length || exhausted >= okCount || shown >= LATEST_CAP || p >= 12) {
+  } else if (exhausted >= use.length || shown >= LATEST_CAP || p >= 12) {
     L.done = true;
     L.more.textContent = '';
     L.more.append(el('div', 'loading', '已经到底了 · 共 ' + L.items.length + ' 条'));
@@ -951,7 +1040,32 @@ async function loadLatestMore(st) {
     L.more.append(el('div', 'loading', '滚动继续加载 · 已显示 ' + L.items.length + ' 条'));
   }
   L.loading = false;
-  setStatus('最新更新：已扫 ' + okCount + '/' + sites.length + ' 个源 · 第 ' + p + ' 页 · 共 ' + L.items.length + ' 条');
+  if (p === 1) writeLatestCache(L.items);
+  setStatus('最新更新：' + okCount + ' 个源有回 · 第 ' + p + ' 页 · 共 ' + L.items.length + ' 条'
+    + (skipped.length ? ('（' + skipped.length + ' 个站上次连不上，暂时跳过）') : ''));
+}
+
+// 把已到手的条目按时间倒序、同名去重后落到网格上
+function mergeLatest(L) {
+  const raw = L.raw || [];
+  raw.sort((a, b) => (a.ord < b.ord ? 1 : (a.ord > b.ord ? -1 : 0)));
+  const seenKey = new Set();
+  const seenName = new Set();
+  const list = [];
+  for (const x of raw) {
+    const k = x.site.key + '|' + x.it.id;
+    if (seenKey.has(k)) continue;
+    seenKey.add(k);
+    const nm = String(x.it.name || '').replace(/\s+/g, '');
+    if (nm && seenName.has(nm)) continue;
+    if (nm) seenName.add(nm);
+    list.push(x);
+  }
+  L.items = list;
+  L.seen = seenKey;
+  L.seenName = seenName;
+  paintLatestChips(L);
+  paintLatestGrid(L);
 }
 
 // 原首页（大图 + 轨道）已停用，统一改到「最新更新」；这里只留一个转发，别处调用 renderHome 的地方照旧

@@ -225,8 +225,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function cmdRetry(api, params, timeout = SLOW_TIMEOUT, tries = 2) {
   let last;
   for (let i = 0; i < tries; i++) {
+    const t0 = Date.now();
     try { return await cmd(api, params, timeout); }
-    catch (e) { last = e; if (i + 1 < tries) await sleep(700); }
+    catch (e) {
+      last = e;
+      // 已经耗满超时才失败的（站装死/连不上），再补一次纯属白等二十秒，直接认输
+      const spent = Date.now() - t0;
+      if (spent >= timeout * 0.9) break;
+      if (i + 1 < tries) await sleep(700);
+    }
   }
   throw last;
 }
