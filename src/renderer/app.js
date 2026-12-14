@@ -2995,6 +2995,152 @@ async function renderSettings(fromNav) {
     toast(r.ok ? '加速可用' : '加速不通');
   };
 
+  /* ---- 找源：爬全网公开配置，测通了自动加 ---- */
+  view.append(el('div', 'section-title', '找源（爬全网）'));
+  const cwBox = el('div', 'theme-box');
+  const cwRun = el('button', 'btn primary', '现在爬一遍');
+  const cwStat = el('span', 'loading', '');
+  cwBox.append(cwRun, cwStat);
+  cwBox.style.cssText += ';flex-wrap:wrap;gap:10px;align-items:center';
+  const cwList = el('div');
+  cwList.style.cssText = 'margin-top:10px;display:flex;flex-direction:column;gap:6px';
+  view.append(cwBox, cwList);
+  view.append(el('div', 'loading', '做法：抓一批公开的 TVBox 配置清单 → 从里面正则捞采集接口 → 同一家站点只算一个（http/https、www、/at/xml 这些写法不重复计）→ 逐个试能不能返回条目 → 能返回的直接加进站点清单。内容跟别人雷同的会标黄，留不留你自己定。'));
+
+  const paintCrawl = (data) => {
+    clear(cwList);
+    const added = (data && data.added) || [];
+    if (!data || !data.time) { cwStat.textContent = '还没爬过。'; return; }
+    cwStat.textContent = `上次：${fmtTime(data.time)} · 抓了 ${data.seeds} 个清单，捞出 ${data.found} 个候选，新增 ${added.length} 个可用源`;
+    for (const a of added) {
+      const row = el('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg2);font-size:13px';
+      const dot = el('span', '', '●');
+      dot.style.cssText = 'color:#48c774';
+      const nm = el('span', '', a.name || a.host);
+      nm.style.cssText = 'min-width:110px;color:var(--txt)';
+      const apiTxt = el('span', '', a.api);
+      apiTxt.style.cssText = 'flex:1;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px';
+      const meta = el('span', '', `${a.count} 条 · ${a.ms}ms`);
+      meta.style.cssText = 'color:var(--dim);font-size:12px';
+      const rm = el('button', 'btn ghost', '移除');
+      rm.style.cssText += ';padding:4px 12px;font-size:12px';
+      rm.onclick = async () => {
+        const cur = S.cfg.sites || [];
+        const i = cur.findIndex((s) => s.key === a.key || s.api === a.api);
+        if (i >= 0) cur.splice(i, 1);
+        await api.saveCfg(S.cfg);
+        toast('已移除 ' + (a.name || a.host));
+        data.added = added.filter((x) => x !== a);
+        paintCrawl(data);
+      };
+      row.append(dot, nm, apiTxt, meta, rm);
+      if (a.dupOf) {
+        const dup = el('span', '', '内容与 ' + a.dupOf + ' 雷同');
+        dup.style.cssText = 'color:#e6a23c;font-size:12px';
+        row.insertBefore(dup, rm);
+      }
+      cwList.append(row);
+    }
+  };
+
+  paintCrawl(await api.crawlLast());
+  api.onCrawlProgress((p) => {
+    if (p.type === 'start') cwStat.textContent = '开始爬：先抓配置清单…';
+    else if (p.type === 'seed') cwStat.textContent = `抓清单 ${p.done}/${p.total}，已捞到 ${p.found} 个候选接口…`;
+    else if (p.type === 'test') cwStat.textContent = `测接口 ${p.done}/${p.total}，已通过 ${p.passed} 个…`;
+    else if (p.type === 'done') {
+      paintCrawl(p.data);
+      if (p.data.added.length) toast(`找到 ${p.data.added.length} 个能用的新源，已加进播放器`);
+    }
+  });
+  cwRun.onclick = async () => {
+    cwRun.disabled = true;
+    cwStat.textContent = '开始爬…（清单多，跑完要一两分钟）';
+    const r = await api.crawlRun();
+    cwRun.disabled = false;
+    if (!r.ok) { cwStat.textContent = '没爬成：' + (r.error || '未知原因'); return; }
+    paintCrawl(r);
+    toast(r.added.length ? `加了 ${r.added.length} 个新源` : '这轮没找到新的可用源');
+  };
+
+  /* ---- 源巡检（爬一遍看谁还活着） ---- */
+  view.append(el('div', 'section-title', '源巡检'));
+  const ckInfo = await api.checkAutoGet();
+  const ckBox = el('div', 'theme-box');
+  const ckAuto = el('input');
+  ckAuto.type = 'checkbox';
+  ckAuto.checked = ckInfo.auto !== false;
+  const ckAutoLab = el('label', '', '每次打开播放器自动爬一遍');
+  ckAutoLab.prepend(ckAuto);
+  const ckRun = el('button', 'btn primary', '立即爬一遍');
+  const ckStat = el('span', 'loading', '');
+  ckBox.append(ckAutoLab, ckRun, ckStat);
+  ckBox.style.cssText += ';flex-wrap:wrap;gap:10px;align-items:center';
+  const ckList = el('div');
+  ckList.style.cssText = 'margin-top:10px;display:flex;flex-direction:column;gap:6px';
+  view.append(ckBox, ckList);
+
+  const fmtTime = (t) => {
+    if (!t) return '还没爬过';
+    const d = new Date(t);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+
+  const paintCheck = (data) => {
+    clear(ckList);
+    const items = (data && data.items) || [];
+    if (!items.length) {
+      ckStat.textContent = '还没爬过，点「立即爬一遍」看看哪些源还活着。';
+      return;
+    }
+    const okN = items.filter((x) => x.ok).length;
+    ckStat.textContent = `上次：${fmtTime(data.time)} · ${okN}/${items.length} 个源有内容`;
+    for (const it of items) {
+      const row = el('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg2);font-size:13px';
+      const dot = el('span', '', it.ok ? '●' : '○');
+      dot.style.cssText = 'color:' + (it.ok ? '#48c774' : '#c05050');
+      const nm = el('span', '', it.name || it.key);
+      nm.style.cssText = 'min-width:120px;color:var(--txt)';
+      const st = el('span', '', it.ok ? `${it.count} 条 · ${it.ms}ms` : (it.error || '不通'));
+      st.style.cssText = 'flex:1;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      const site = (S.cfg.sites || []).find((s) => s.key === it.key);
+      const btn = el('button', 'btn ghost', site && site.enabled === false ? '启用' : '停用');
+      btn.style.cssText += ';padding:4px 12px;font-size:12px';
+      btn.onclick = async () => {
+        if (!site) return;
+        site.enabled = site.enabled === false;
+        await api.saveCfg(S.cfg);
+        toast((site.name || site.key) + (site.enabled ? ' 已启用' : ' 已停用') + '，下次刷新生效');
+        paintCheck(data);
+      };
+      row.append(dot, nm, st, btn);
+      ckList.append(row);
+    }
+  };
+
+  paintCheck(await api.checkGet());
+  ckAuto.onchange = async () => {
+    await api.checkAutoSet(ckAuto.checked);
+    toast(ckAuto.checked ? '每次打开都会自动爬一遍' : '已关闭自动巡检');
+  };
+  api.onCheckProgress((p) => {
+    if (p.type === 'start') ckStat.textContent = '正在爬，逐个站试接口…';
+    else if (p.type === 'one') ckStat.textContent = `正在爬：${p.done}/${p.total}，刚测完 ${p.item.name || p.item.key}`;
+    else if (p.type === 'done') paintCheck(p.data);
+  });
+  ckRun.onclick = async () => {
+    ckRun.disabled = true;
+    ckStat.textContent = '正在爬，逐个站试接口…（走加速的站会慢一点）';
+    const r = await api.checkRun();
+    ckRun.disabled = false;
+    if (!r.ok) { ckStat.textContent = '没爬成：' + (r.error || '未知原因'); return; }
+    paintCheck(r);
+    toast(`爬完了：${r.okCount}/${r.total} 个源有内容`);
+  };
+
   siteBlock();   // 接口列表放在最前面，进来就能关掉不用的站
 
   view.append(el('div', 'section-title', '演员索引'));

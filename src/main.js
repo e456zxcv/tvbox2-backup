@@ -320,7 +320,7 @@ async function curlGet(rawUrl, timeout, proxy) {
     // 连着失败说明当前这个节点废了：换一个再试一次，不换就是整页全空
     if (proxy === PROXY_ADDR && PROXY_PLAN.mode === 'builtin') {
       coreFails++;
-      if (coreFails >= 1 && Date.now() - lastTune > 20000) {
+      if (coreFails >= 1 && Date.now() - lastTune > 10000) {
         lastTune = Date.now();
         const picked = await tuneCore(8);
         if (picked) {
@@ -751,6 +751,293 @@ ipcMain.handle('net:coreRestart', async () => {
 });
 
 ipcMain.handle('net:coreStop', () => { stopCore(); PROXY_ADDR = ''; return { ok: true }; });
+
+// ---------- 源巡检（爬一遍，把还能出内容的站标出来） ----------
+const CHECK_PATH = path.join(DATA_DIR, 'site-check.json');
+let checking = false;
+
+function readCheck() {
+  try {
+    const d = JSON.parse(fs.readFileSync(CHECK_PATH, 'utf8'));
+    if (!d || !Array.isArray(d.items)) return { time: 0, items: [] };
+    return d;
+  } catch (e) { return { time: 0, items: [] }; }
+}
+function writeCheck(d) {
+  try { fs.writeFileSync(CHECK_PATH, JSON.stringify(d, null, 1), 'utf8'); } catch (e) { /* ignore */ }
+}
+function pushCheck(payload) {
+  try {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send('check:progress', payload);
+    }
+  } catch (e) { /* ignore */ }
+}
+
+// 拿 ac=detail&pg=1 探：能返回条目才算「活着」，光有分类不算
+async function checkOne(site) {
+  // 走加速的站第一次常常卡在换节点上，失败再补一次，别一次不通就判死
+  let lastErr = '';
+  for (let tryN = 0; tryN < 2; tryN++) {
+    const t0 = Date.now();
+    try {
+      const res = await cmd(site.api, { ac: 'detail', pg: 1 }, 15000);
+      const j = toJson(res);
+      const ms = Date.now() - t0;
+      if (!j.ok) { lastErr = j.error || '接口没回 JSON'; if (tryN === 0) { await sleep(400); continue; } return { key: site.key, name: site.name, ok: false, ms, count: 0, error: lastErr }; }
+      const list = Array.isArray(j.data.list) ? j.data.list : (Array.isArray(j.data.data) ? j.data.data : []);
+      if (!list.length && tryN === 0) { await sleep(400); continue; }
+      return { key: site.key, name: site.name, ok: list.length > 0, ms, count: list.length, error: list.length ? '' : '接口正常但没内容' };
+    } catch (e) {
+      lastErr = String(e.message || e).slice(0, 80);
+      if (tryN === 0) { await sleep(400); continue; }
+      return { key: site.key, name: site.name, ok: false, ms: Date.now() - t0, count: 0, error: lastErr };
+    }
+  }
+  return { key: site.key, name: site.name, ok: false, ms: 0, count: 0, error: lastErr || '不通' };
+}
+
+async function runCheck(keys) {
+  if (checking) return { ok: false, error: '正在巡检中，等这一遍跑完' };
+  checking = true;
+  pushCheck({ type: 'start' });
+  try {
+    const cfg = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
+    let sites = (cfg.sites || []).filter((s) => s && s.api && s.enabled !== false);
+    if (Array.isArray(keys) && keys.length) sites = sites.filter((s) => keys.indexOf(s.key) >= 0);
+    const out = [];
+    let idx = 0;
+    const worker = async () => {
+      while (idx < sites.length) {
+        const s = sites[idx++];
+        const r = await checkOne(s);
+        out.push(r);
+        pushCheck({ type: 'one', item: r, done: out.length, total: sites.length });
+      }
+    };
+    await Promise.all([0, 1, 2, 3].map(() => worker()));
+    const order = {};
+    (cfg.sites || []).forEach((s, i) => { order[s.key] = i; });
+    out.sort((a, b) => (order[a.key] ?? 99) - (order[b.key] ?? 99));
+    const data = { time: Date.now(), total: sites.length, okCount: out.filter((x) => x.ok).length, items: out };
+    writeCheck(data);
+    pushCheck({ type: 'done', data });
+    return Object.assign({ ok: true }, data);
+  } catch (e) {
+    return { ok: false, error: e.message };
+  } finally {
+    checking = false;
+  }
+}
+
+ipcMain.handle('check:get', () => readCheck());
+ipcMain.handle('check:run', (_e, { keys } = {}) => runCheck(keys));
+ipcMain.handle('check:busy', () => checking);
+ipcMain.handle('check:autoSet', (_e, { on }) => {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
+    cfg.ui = cfg.ui || {};
+    cfg.ui.siteCheck = Object.assign({}, cfg.ui.siteCheck || {}, { auto: !!on });
+    fs.writeFileSync(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+    return { ok: true, auto: !!on };
+  } catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('check:autoGet', () => {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
+    const c = (cfg.ui && cfg.ui.siteCheck) || {};
+    return { auto: c.auto !== false, last: readCheck().time || 0 };
+  } catch (e) { return { auto: true, last: 0 }; }
+});
+
+// ---------- 找源（爬全网公开配置，抽出接口、测通、自动加进来） ----------
+const CRAWL_SEED_PATH = path.join(DATA_DIR, 'crawl-seeds.json');
+const CRAWL_STATE_PATH = path.join(DATA_DIR, 'crawl-state.json');
+const CRAWL_LAST_PATH = path.join(DATA_DIR, 'crawl-found.json');
+
+// 这些是公开可访问的 TVBox 配置 / 接口清单，抓下来再正则在里面捞接口。
+// 失效的种子不致命，抓不到就跳过；想加就改 data\crawl-seeds.json。
+const CRAWL_SEEDS_DEFAULT = [
+  'https://cdn.jsdelivr.net/gh/YuanHsing/freed@master/TVBox/meow.json',
+  'https://raw.githubusercontent.com/gaotianliuyun/gao/master/0827.json',
+  'https://raw.githubusercontent.com/gaotianliuyun/gao/master/0821.json',
+  'https://gcore.jsdelivr.net/gh/gaotianliuyun/gao@master/js.json',
+  'https://raw.githubusercontent.com/25175/tvyuan/master/tvbox_multi.json',
+  'https://raw.githubusercontent.com/qist/tvbox/master/jsm.json',
+  'https://raw.githubusercontent.com/xyq254245/xyqonlinerule/main/XYQTVBox.json',
+  'https://gitee.com/let-me-swim/rkp502/raw/master/mao.txt',
+  'https://raw.lixi.icu/box/m.json',
+  'https://raw.liucn.cc/box/m.json',
+  'http://home.jundie.top:81/top98.json',
+  'https://cdn.jsdelivr.net/gh/qirenzhidao/tvbox18@main/fan.json',
+  'https://cdn.jsdelivr.net/gh/qirenzhidao/tvbox18@main/fongmi.json',
+  'https://skepsun.github.io/kototoro-repo-hub/',
+  'https://yd.zlinlang.com',
+  'https://gitcode.net/ygbh66/test/-/raw/master/tsys.txt',
+  'http://fmys.top/fmys.json'
+];
+
+const API_RE = /https?:\/\/[^\s"'<>,)\]]+?\/api\.php\/provide\/vod[^\s"'<>,)\]]*/g;
+
+function crawlSeeds() {
+  try {
+    const a = JSON.parse(fs.readFileSync(CRAWL_SEED_PATH, 'utf8'));
+    if (Array.isArray(a) && a.length) return a;
+  } catch (e) { /* 首次运行没有，落一份默认 */ }
+  try { fs.writeFileSync(CRAWL_SEED_PATH, JSON.stringify(CRAWL_SEEDS_DEFAULT, null, 1), 'utf8'); } catch (e) { /* ignore */ }
+  return CRAWL_SEEDS_DEFAULT;
+}
+
+function normApi(u) {
+  return String(u || '').split('?')[0].replace(/\/+$/, '').toLowerCase();
+}
+
+let crawling = false;
+function pushCrawl(payload) {
+  try {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send('crawl:progress', payload);
+    }
+  } catch (e) { /* ignore */ }
+}
+
+async function crawlFetch(url) {
+  const r = await httpGet(url, 20000);
+  return String(r.body || '');
+}
+
+// 站点"品牌"= 主机名去掉 www 和后缀：cj.lziapi.com → lziapi，api.wujinapi.net → wujinapi
+// 同一品牌只留一个，避免 http/https、www、/at/xml 这些写法把同一家刷成好几条
+function brandOf(api) {
+  const host = (String(api).match(/^https?:\/\/(?:www\.)?([^/:]+)/i) || [])[1] || '';
+  const parts = host.split('.');
+  if (parts.length < 2) return host.toLowerCase();
+  return parts[parts.length - 2].toLowerCase();
+}
+
+async function runCrawl() {
+  if (crawling) return { ok: false, error: '正在找，等这一轮跑完' };
+  crawling = true;
+  pushCrawl({ type: 'start' });
+  try {
+    const cfg = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
+    const have = {};
+    const haveBrand = {};
+    (cfg.sites || []).forEach((s) => {
+      if (!s) return;
+      if (s.api) { have[normApi(s.api)] = 1; haveBrand[brandOf(s.api)] = s.name || s.key; }
+    });
+
+    // 1) 抓种子，抽接口
+    const seeds = crawlSeeds();
+    const found = {};
+    let seedDone = 0;
+    const grab = async (seed) => {
+      try {
+        const txt = await crawlFetch(seed);
+        const m = txt.match(API_RE) || [];
+        for (const raw of m) {
+          const u = normApi(raw);
+          if (!u || have[u] || found[u]) continue;
+          if (!/^https?:\/\/[^\s/]+\.[a-z]{2,}/i.test(u)) continue;
+          if (haveBrand[brandOf(u)]) continue;   // 这家已经有了
+          found[u] = 1;
+        }
+      } catch (e) { /* 这个种子抓不到就跳过 */ }
+      seedDone++;
+      pushCrawl({ type: 'seed', done: seedDone, total: seeds.length, found: Object.keys(found).length });
+    };
+    let si = 0;
+    await Promise.all([0, 1, 2, 3].map(async () => {
+      while (si < seeds.length) {
+        const s = seeds[si++];
+        await grab(s);
+      }
+    }));
+
+    // 同一品牌只留第一个（http 排在 https 后面时优先 https）
+    const byBrand = {};
+    for (const api of Object.keys(found)) {
+      const b = brandOf(api);
+      if (!byBrand[b]) byBrand[b] = api;
+      else if (/^https:/i.test(api) && !/^https:/i.test(byBrand[b])) byBrand[b] = api;
+    }
+    const cands = Object.keys(byBrand).map((b) => byBrand[b]).slice(0, 90);
+
+    // 2) 逐个测：能返回条目才算可用，顺手记前 8 条片名用来判"内容雷同"
+    const added = [];
+    let ti = 0;
+    const test = async () => {
+      while (ti < cands.length) {
+        const api = cands[ti++];
+        let count = 0;
+        let ms = 0;
+        let names = [];
+        try {
+          const t0 = Date.now();
+          const res = await cmd(api, { ac: 'detail', pg: 1 }, 12000);
+          ms = Date.now() - t0;
+          const j = toJson(res);
+          if (j.ok) {
+            const list = Array.isArray(j.data.list) ? j.data.list : [];
+            count = list.length;
+            names = list.slice(0, 8).map((x) => String(x.vod_name || '')).filter(Boolean);
+          }
+        } catch (e) { count = 0; }
+        if (count > 0) {
+          const host = (api.match(/^https?:\/\/(?:www\.)?([^/:]+)/i) || [])[1] || '未知';
+          added.push({ api, name: brandOf(api) + '资源', count, ms, host, names, dupOf: '' });
+        }
+        pushCrawl({ type: 'test', done: ti, total: cands.length, passed: added.length });
+      }
+    };
+    await Promise.all([0, 1, 2, 3].map(() => test()));
+
+    // 本轮新站之间内容雷同的，标出来（不删，交给用户自己决定）
+    for (let i = 0; i < added.length; i++) {
+      for (let j = 0; j < i; j++) {
+        const a = added[i].names;
+        const b = added[j].names;
+        if (!a.length || !b.length) continue;
+        const inter = a.filter((x) => b.indexOf(x) >= 0).length;
+        const minN = Math.min(a.length, b.length);
+        if (inter >= 3 || (minN && inter / minN >= 0.6)) { added[i].dupOf = added[j].name; break; }
+      }
+    }
+    added.forEach((a) => { delete a.names; });
+
+    // 3) 可用的直接写进站点清单
+    const usedKeys = {};
+    (cfg.sites || []).forEach((s) => { if (s && s.key) usedKeys[s.key] = 1; });
+    for (const a of added) {
+      const base = 'cw_' + a.host.replace(/[^a-z0-9]/gi, '').slice(0, 16).toLowerCase();
+      let key = base;
+      let n = 2;
+      while (usedKeys[key]) key = base + '_' + (n++);
+      usedKeys[key] = 1;
+      cfg.sites.push({ key, name: a.name, api: a.api, enabled: true, searchable: true });
+      a.key = key;
+    }
+    if (added.length) fs.writeFileSync(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+
+    const data = { time: Date.now(), seeds: seeds.length, found: cands.length, added };
+    try { fs.writeFileSync(CRAWL_LAST_PATH, JSON.stringify(data, null, 1), 'utf8'); } catch (e) { /* ignore */ }
+    try { fs.writeFileSync(CRAWL_STATE_PATH, JSON.stringify({ last: Date.now() }), 'utf8'); } catch (e) { /* ignore */ }
+    pushCrawl({ type: 'done', data });
+    return Object.assign({ ok: true }, data);
+  } catch (e) {
+    return { ok: false, error: e.message };
+  } finally {
+    crawling = false;
+  }
+}
+
+ipcMain.handle('crawl:run', () => runCrawl());
+ipcMain.handle('crawl:busy', () => crawling);
+ipcMain.handle('crawl:last', () => {
+  try { return JSON.parse(fs.readFileSync(CRAWL_LAST_PATH, 'utf8')); } catch (e) { return { time: 0, added: [], seeds: 0, found: 0 }; }
+});
+ipcMain.handle('crawl:seeds', () => crawlSeeds());
 
 // 用 curl 走给定代理打两个地址，把状态码和耗时直接报出来
 ipcMain.handle('net:proxyTest', async (_e, { addr }) => {
@@ -1338,6 +1625,25 @@ app.whenReady().then(() => {
   createWindow();
   // 开了内置加速就跟着播放器一起起，退出播放器一起关，不用另开代理软件
   try { reloadProxy(); } catch (e) { /* ignore */ }
+  // 开着就爬一遍：等内核起好、首屏画完再跑，别抢带宽；6 小时内跑过的跳过
+  setTimeout(() => {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
+      const c = (cfg.ui && cfg.ui.siteCheck) || {};
+      if (c.auto === false) return;
+      const last = readCheck().time || 0;
+      if (Date.now() - last < 6 * 3600 * 1000) return;
+      runCheck().catch(() => {});
+    } catch (e) { /* ignore */ }
+  }, 40000);
+  // 找源也顺手跑一次：一天最多一轮，捞到新的可用源就自动加（不用你管）
+  setTimeout(() => {
+    try {
+      const st = JSON.parse(fs.readFileSync(CRAWL_STATE_PATH, 'utf8'));
+      if (st && st.last && Date.now() - st.last < 24 * 3600 * 1000) return;
+    } catch (e) { /* 没跑过就照跑 */ }
+    runCrawl().catch(() => {});
+  }, 75000);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
