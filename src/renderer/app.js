@@ -278,7 +278,7 @@ async function refreshCates(silent = true) {
     try {
       r = await Promise.race([
         api.cates(s.api),
-        new Promise((res) => setTimeout(() => res({ ok: false, error: '超时未回' }), 7000)),
+        new Promise((res) => setTimeout(() => res({ ok: false, error: '超时未回' }), 10000)),
       ]);
     } catch (e) {
       r = { ok: false, error: e.message };
@@ -287,10 +287,19 @@ async function refreshCates(silent = true) {
     S.catesOk[s.key] = r;
   }));
   S.cats = buildCats();
+  // 分类是异步到手的：启动时先画了一遍侧栏，那会儿 @src: 的站点表还是空的，
+  // 「源」点开就是一片空白。这里同步完必须重画一次，不然得手动刷新才看得见。
+  try { buildNav(S.navAct); } catch (e) { /* ignore */ }
   const bad = Object.entries(S.catesOk).filter(([, v]) => !v.ok);
   setStatus('分类就绪：' + (use.length - use.filter((s) => !(S.catesOk[s.key] || {}).ok).length) + ' 个站点'
     + (bad.length ? ('，' + bad.length + ' 个暂不可用：' + bad.map(([k]) => (siteByKey(k) || {}).name || k).join('、')) : ''));
   if (!silent) renderHome();
+  // 刚开机那会儿内核、DNS 都还没醒，头一轮常有一批站超时；过十几秒再补一轮，
+  // 不然「源」里就一直是空的，非得手动刷新才出来。
+  if (bad.length && !refreshCates._retry) {
+    refreshCates._retry = true;
+    setTimeout(() => { refreshCates(true).catch(() => {}); }, 12000);
+  }
 }
 
 function buildCats() {
@@ -410,6 +419,7 @@ function buildNav(active) {
   if (!nav) return;
   clear(nav);
   const act = active || null;
+  S.navAct = act;
   const add = (label, bucket) => {
     const a = el('div', 'nav-item' + ((bucket || null) === act ? ' active' : ''), label);
     a.onclick = () => {
@@ -438,10 +448,15 @@ function buildNav(active) {
   const panel = el('div', 'src-panel');
   panel.append(el('div', 'src-panel-tip', '移到站点上点一下进入'));
   const norm = [], priv = [];
+  // 面板里先把所有启用的站列出来，不等分类。分类是打开播放器后异步拉的，
+  // 开机那几十秒内核还没醒，之前这里要求「分类已就绪」才列，结果「源」点开一片空白。
+  const adultSite = (s) => {
+    const meta = (S.srcMeta || {})[s.key];
+    if (meta) return !!meta.adult;
+    return ['私享', '暗格', '福利'].indexOf(s.forceBucket) >= 0;
+  };
   for (const s of enabledSites()) {
-    const meta = (S.srcMeta || {})[s.key] || { adult: false };
-    if (!S.cats || !S.cats.get(SRC_PREFIX + s.key)) continue;
-    (meta.adult ? priv : norm).push(s);
+    (adultSite(s) ? priv : norm).push(s);
   }
   priv.sort((a, b) => (a.name > b.name ? 1 : -1));
   norm.sort((a, b) => (a.name > b.name ? 1 : -1));
@@ -453,10 +468,18 @@ function buildNav(active) {
     for (const s of list) {
       const it = el('div', 'src-item', s.name);
       it.title = s.api;
-      it.onclick = (ev) => {
+      it.onclick = async (ev) => {
         ev.stopPropagation();
-        if (!S.cats) { toast('分类还在同步，稍等一下'); return; }
         srcWrap.classList.remove('open');
+        // 这个站的分类还没到手，就地为它拉一次，拉到了再进去
+        if (!S.cats || !S.cats.get(SRC_PREFIX + s.key)) {
+          it.classList.add('busy');
+          let r = null;
+          try { r = await api.cates(s.api); } catch (e) { r = { ok: false, error: e.message }; }
+          it.classList.remove('busy');
+          if (r && r.ok) { S.catesOk[s.key] = r; S.cats = buildCats(); }
+          else { toast('这个源分类没拉到：' + ((r && r.error) || '超时'), 4000); return; }
+        }
         renderBucket(SRC_PREFIX + s.key, '全部');
       };
       box.append(it);
@@ -3456,4 +3479,8 @@ $('#q').addEventListener('keydown', (e) => {
 });
 
 boot();
+
+
+/* 调试用：把运行状态挂到 window 上，方便排查 */
+window.__khS = S;
 
