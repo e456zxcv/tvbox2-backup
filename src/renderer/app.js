@@ -3104,12 +3104,14 @@ async function renderSettings(fromNav) {
   ckList.style.cssText = 'margin-top:10px;display:flex;flex-direction:column;gap:6px';
   view.append(ckBox, ckList);
 
-  const fmtTime = (t) => {
+  // 时间格式化。注意这里必须用函数声明（会提升），不能用 const 箭头函数：
+  // 「找源」那块在它上面就调用了，const 会撞上暂时性死区直接抛错，把后面所有设置项一起带走。
+  function fmtTime(t) {
     if (!t) return '还没爬过';
     const d = new Date(t);
     const p = (n) => String(n).padStart(2, '0');
     return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-  };
+  }
 
   const paintCheck = (data) => {
     clear(ckList);
