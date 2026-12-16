@@ -85,7 +85,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($dist, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 $zs = [math]::Round(((Get-Item $zip).Length / 1MB), 1)
 Write-Host "安装包：$zip  ($zs MB)"
-
-
-
-
+# 每次出新包就把旧安装包删掉，只留这一版（用户要求：更新即删旧）
+Get-ChildItem (Join-Path $root 'TVBox2-*.zip') |
+  Where-Object { $_.Name -ne "TVBox2-$ver.zip" -and $_.Name -notlike '*backup*' } |
+  ForEach-Object { Write-Host ('删掉旧包：' + $_.Name); Remove-Item $_.FullName -Force }
