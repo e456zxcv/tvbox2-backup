@@ -2989,6 +2989,15 @@ async function renderSettings(fromNav) {
   pxMsg.textContent = px.hasCore
     ? '打开后播放器自己起内核，不用另开代理软件；关掉播放器内核跟着退出。'
     : '缺少内核文件 core\\mihomo.exe，内置加速不可用（把该文件放到播放器目录的 core 文件夹里）。';
+  // 内核起不来必须写在这儿：不然首页只会显示「所有站点都没响应」，看不出根子在加速上
+  try {
+    const cs = await api.coreStatus();
+    if (cs && !cs.running && px.on) {
+      pxMsg.textContent = '内核没起来：' + (cs.error || '原因未知')
+        + '。这期间播放器按直连走，被墙的站会连不上。点「测试连接」可重试。';
+      pxMsg.style.color = '#e6a23c';
+    }
+  } catch (e) { /* 老版本主进程没有这个接口，忽略 */ }
 
   pxSave.onclick = async () => {
     pxSave.disabled = true;

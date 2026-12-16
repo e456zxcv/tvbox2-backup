@@ -127,6 +127,22 @@ const CORE_CONF = path.join(CORE_DATA, 'config.yaml');
 const CORE_SUB = path.join(CORE_DATA, 'sub.yaml');
 let coreProc = null;
 let CORE_RUNNING = false;
+let CORE_ERR = '';
+let CORE_FAIL_AT = 0;
+
+// 订阅下载会被中途截断（网慢、订阅太大），截断的 YAML 拿去生成配置，
+// 内核启动就 fatal 退出，然后全站请求卡在等它——表现就是首页一片空白。
+// 所以先粗验一下：末尾那行引号要成对、不能断在冒号/逗号上。
+function subLooksComplete(text) {
+  const t = String(text || '');
+  if (t.length < 2000) return false;
+  const lines = t.split(/\r?\n/).filter((x) => x.length);
+  const last = (lines[lines.length - 1] || '').trim();
+  if (!last) return false;
+  if ((last.match(/"/g) || []).length % 2 !== 0) return false;
+  if (/[:,\-|]$/.test(last)) return false;
+  return true;
+}
 
 const CORE_DROP = ['mixed-port', 'port', 'socks-port', 'redir-port', 'tproxy-port', 'allow-lan',
   'bind-address', 'mode', 'log-level', 'ipv6', 'external-controller', 'external-controller-pipe',
@@ -150,8 +166,10 @@ function buildCoreConf(srcText, port) {
 
 function curlDownload(url, dest, timeoutMs, proxy) {
   return new Promise((resolve, reject) => {
-    const args = ['-s', '-L', '--compressed', '-m', String(Math.round((timeoutMs || 20000) / 1000)),
-      '-A', UA, '-o', dest, '-w', '%{http_code}'];
+    // 先写 .tmp，只有下完整了才覆盖正式文件：半截的订阅比没有订阅更麻烦
+    const tmp = dest + '.tmp';
+    const args = ['-s', '-L', '--compressed', '--connect-timeout', '20', '--max-time', String(Math.round((timeoutMs || 20000) / 1000)),
+      '-A', UA, '-o', tmp, '-w', '%{http_code}'];
     if (proxy) args.push('--proxy', proxy);
     args.push(url);
     let out = '';
@@ -160,12 +178,31 @@ function curlDownload(url, dest, timeoutMs, proxy) {
     cp.on('error', reject);
     cp.on('close', () => {
       const code = parseInt(out.trim(), 10) || 0;
-      if (code >= 200 && code < 400) return resolve(code);
-      reject(new Error('下载失败 HTTP ' + code));
+      if (code < 200 || code >= 400) { try { fs.unlinkSync(tmp); } catch (e) { /* ignore */ } return reject(new Error('下载失败 HTTP ' + code)); }
+      let txt = '';
+      try { txt = fs.readFileSync(tmp, 'utf8'); } catch (e) { return reject(new Error('下载文件读不出来')); }
+      if (!subLooksComplete(txt)) { try { fs.unlinkSync(tmp); } catch (e) { /* ignore */ } return reject(new Error('下载被截断，文件不完整')); }
+      try { fs.renameSync(tmp, dest); } catch (e) { return reject(e); }
+      resolve(code);
     });
   });
 }
 
+// 订阅下载经常一次断在半路（尤其开机后 32 个站同时在抢带宽），失败就多试几次
+async function downloadWithRetry(url, dest, timeoutMs, proxy, times) {
+  let last = null;
+  const n = times || 3;
+  for (let i = 0; i < n; i++) {
+    try {
+      return await curlDownload(url, dest, timeoutMs, proxy);
+    } catch (e) {
+      last = e;
+      CORE_ERR = '订阅下载失败（第 ' + (i + 1) + ' 次）：' + e.message;
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+  }
+  throw last || new Error('订阅下载失败');
+}
 // 订阅（data\core\sub.yaml）过期或没有就重下一份；配置永远从订阅原文生成，
 // 不能拿已生成过的 config.yaml 再生成一遍，否则头部一行行攒、订阅也永远不刷新
 async function ensureCoreConf() {
@@ -175,14 +212,22 @@ async function ensureCoreConf() {
     try { return Date.now() - fs.statSync(CORE_SUB).mtimeMs < 12 * 3600 * 1000; } catch (e) { return false; }
   })();
   if (sub && !subAlive) {
-    try { await curlDownload(sub, CORE_SUB, 25000, PROXY_PLAN.mode === 'manual' ? PROXY_PLAN.addr : ''); } catch (e) { /* 用旧的 */ }
+    try { await downloadWithRetry(sub, CORE_SUB, 90000, PROXY_PLAN.mode === 'manual' ? PROXY_PLAN.addr : '', 3); } catch (e) { /* 用旧的 */ }
   }
   let src = null;
   try { src = fs.readFileSync(CORE_SUB, 'utf8'); } catch (e) { src = null; }
-  if (src) {
-    fs.writeFileSync(CORE_CONF, buildCoreConf(src, PROXY_PLAN.port), 'utf8');
+  // 手上这份订阅不完整（上次下载被截断）：重下一次，别拿坏文件去生成配置
+  if (src && !subLooksComplete(src) && sub) {
+    try { await downloadWithRetry(sub, CORE_SUB, 90000, PROXY_PLAN.mode === 'manual' ? PROXY_PLAN.addr : '', 3); } catch (e) { /* 还是不行就走下面的报错 */ }
+    try { src = fs.readFileSync(CORE_SUB, 'utf8'); } catch (e) { src = null; }
+  }
+  if (src && subLooksComplete(src)) {
+    const tmp = CORE_CONF + '.tmp';
+    fs.writeFileSync(tmp, buildCoreConf(src, PROXY_PLAN.port), 'utf8');
+    fs.renameSync(tmp, CORE_CONF);   // 原子替换，进程被强行结束时不会留下半截配置
     return CORE_CONF;
   }
+  if (src) throw new Error('订阅文件不完整（下载被截断），已尝试重下仍不行：换个订阅地址，或稍后再试');
   // 没有订阅原文：老规矩，还留着能用的 config 就原地把端口改掉
   try {
     const old = fs.readFileSync(CORE_CONF, 'utf8').replace(/^mixed-port:.*$/m, 'mixed-port: ' + PROXY_PLAN.port);
@@ -275,25 +320,48 @@ function startCore() {
     if (!fs.existsSync(CORE_EXE)) throw new Error('缺少内核文件 core\\mihomo.exe');
     await ensureCoreConf();
     stopCore();
+    CORE_ERR = '';
+    let exited = null;
     coreProc = spawn(CORE_EXE, ['-d', CORE_DATA, '-f', CORE_CONF], { windowsHide: true });
-    coreProc.on('exit', () => { CORE_RUNNING = false; coreProc = null; });
+    coreProc.stderr.on('data', (d) => { CORE_ERR = (CORE_ERR + d.toString()).slice(-600); });
+    coreProc.on('exit', (code) => {
+      exited = code;
+      CORE_RUNNING = false;
+      coreProc = null;
+      // 内核没了就别把请求往死端口上引
+      if (PROXY_PLAN.mode === 'builtin') PROXY_ADDR = '';
+    });
     const port = PROXY_PLAN.port;
+    const portOk = () => new Promise((resolve) => {
+      const req = http.request({ host: '127.0.0.1', port, path: '/', method: 'GET', timeout: 1200 }, () => resolve(true));
+      req.on('error', () => resolve(false));
+      req.on('timeout', () => { req.destroy(); resolve(false); });
+      req.end();
+    });
     for (let i = 0; i < 40; i++) {
       await new Promise((r) => setTimeout(r, 250));
-      const ok = await new Promise((resolve) => {
-        const req = http.request({ host: '127.0.0.1', port, path: '/', method: 'GET', timeout: 1200 }, () => resolve(true));
-        req.on('error', () => resolve(false));
-        req.on('timeout', () => { req.destroy(); resolve(false); });
-        req.end();
-      });
-      if (ok) break;
+      // 进程已经退了就别傻等十秒：直接把它的报错抛上去
+      if (exited !== null) {
+        const tail = CORE_ERR.split(/\r?\n/).filter(Boolean).pop() || ('退出码 ' + exited);
+        throw new Error('内核启动失败：' + tail);
+      }
+      if (await portOk()) { CORE_RUNNING = true; break; }
     }
-    CORE_RUNNING = true;
+    if (!CORE_RUNNING) {
+      const tail = CORE_ERR.split(/\r?\n/).filter(Boolean).pop() || '';
+      throw new Error('内核没起来：端口 ' + port + ' 不通' + (tail ? ('｜' + tail) : ''));
+    }
     if (PROXY_PLAN.on && PROXY_PLAN.mode === 'builtin') PROXY_ADDR = 'socks5h://127.0.0.1:' + port;
     tuneCore().catch(() => {});
     coreStarting = null;
     return true;
-  })().catch((e) => { coreStarting = null; CORE_RUNNING = false; throw e; });
+  })().catch((e) => {
+    coreStarting = null;
+    CORE_RUNNING = false;
+    CORE_FAIL_AT = Date.now();
+    if (!CORE_ERR) CORE_ERR = e.message;
+    throw e;
+  });
   return coreStarting;
 }
 
@@ -369,9 +437,22 @@ function hostKey(rawUrl) {
 
 async function httpGet(rawUrl, timeout = 12000) {
   // 开机第一批请求常常抢在内核起来之前，那时直连必然失败，还会被健康表记成死站。
-  // 先等内核（最多它就绪这一会儿），再走下面的直连优先逻辑。
-  if (PROXY_PLAN.on && PROXY_PLAN.mode === 'builtin' && !CORE_RUNNING) {
-    try { await (coreStarting || startCore()); } catch (e) { /* 起不来就按直连走 */ }
+  // 但内核本身起不来时（配置坏了、订阅断了）不能陪着它干等：最多等 4 秒，
+  // 起不来就记下来，五分钟内不再试，直接按直连走，不能让首页陪着白屏。
+  if (PROXY_PLAN.on && PROXY_PLAN.mode === 'builtin' && !CORE_RUNNING
+    && Date.now() - CORE_FAIL_AT > 90 * 1000) {
+    try {
+      await Promise.race([
+        coreStarting || startCore(),
+        new Promise((_res, rej) => setTimeout(() => rej(new Error('内核等待超时')), 4000)),
+      ]);
+    } catch (e) {
+      // 只是这一批请求等不及，不怪内核：启动还在后台跑，别把它判死
+      if (e.message !== '内核等待超时') {
+        CORE_FAIL_AT = Date.now();
+        if (!CORE_ERR) CORE_ERR = e.message;
+      }
+    }
   }
   const host = hostKey(rawUrl);
   const until = host ? NEED_PROXY.get(host) : 0;
@@ -751,6 +832,15 @@ ipcMain.handle('net:coreRestart', async () => {
 });
 
 ipcMain.handle('net:coreStop', () => { stopCore(); PROXY_ADDR = ''; return { ok: true }; });
+
+// 内核到底起没起来、为什么没起来：设置页要能看见，否则只会看到「全站没响应」
+ipcMain.handle('net:coreStatus', () => ({
+  running: !!CORE_RUNNING,
+  active: PROXY_ADDR || '',
+  error: CORE_ERR || '',
+  failedAt: CORE_FAIL_AT || 0,
+  port: PROXY_PLAN.port,
+}));
 
 // ---------- 源巡检（爬一遍，把还能出内容的站标出来） ----------
 const CHECK_PATH = path.join(DATA_DIR, 'site-check.json');

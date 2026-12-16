@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('api', {
   proxyTest: (addr) => ipcRenderer.invoke('net:proxyTest', { addr }),
   coreRestart: () => ipcRenderer.invoke('net:coreRestart'),
   coreStop: () => ipcRenderer.invoke('net:coreStop'),
+  coreStatus: () => ipcRenderer.invoke('net:coreStatus'),
   checkGet: () => ipcRenderer.invoke('check:get'),
   checkRun: (keys) => ipcRenderer.invoke('check:run', { keys }),
   checkBusy: () => ipcRenderer.invoke('check:busy'),
