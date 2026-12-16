@@ -905,7 +905,8 @@ function renderLatest(fromNav) {
   // 上次扫的结果先摆上去，开机不再面对一片空白
   const cache = readLatestCache();
   if (cache) {
-    st.raw = cache.items.map((x) => ({ it: x.it, site: siteByKey(x.k) || { key: x.k, name: x.k, api: '' }, ord: x.ord || '' })).filter((x) => x.site.api);
+    st.raw = cache.items.map((x) => ({ it: x.it, site: siteByKey(x.k) || { key: x.k, name: x.k, api: '' }, ord: x.ord || '' }))
+      .filter((x) => x.site.api && latestSiteOk(x.site) && latestItemOk(x.it));
     mergeLatest(st);
   } else {
     paintLatestChips(st);
@@ -1007,7 +1008,7 @@ async function loadLatestMore(st) {
   const all = enabledSites();
   const sites = p === 1 ? orderByHealth(all) : all;
   const skipped = p === 1 ? sites.filter((s) => healthSkip(s.key)) : [];
-  const use = sites.filter((s) => skipped.indexOf(s) < 0);
+  const use = sites.filter((s) => skipped.indexOf(s) < 0 && latestSiteOk(s));
   // 首屏每站死线：开加速时被墙站要「直连探测 + 走内核」，6 秒根本不够，放宽到 10 秒。
   // 快的站照样是「边到边画」先上图，慢站只是补得晚一点，不影响首屏。
   const deadline = p === 1 ? 10000 : 12000;
@@ -1041,9 +1042,9 @@ async function loadLatestMore(st) {
     if (r.pagecount && p >= r.pagecount) exhausted += 1;
     L.raw = L.raw || [];
     for (const it of (r.items || []).slice(0, 15)) {
-      if (adultBlocked(it)) continue;
+      if (!latestItemOk(it)) continue;                  // 最新页只留普通影视
       const bk = latestBucketOf(it);
-      if (bucketHidden(bk)) continue;                 // 屏蔽开着时，成人向的分类连条目都不进这个页
+      if (bucketHidden(bk)) continue;                   // 屏蔽开着时，成人向的分类连条目都不进这个页
       if (sportLeak(bk, it)) continue;
       L.raw.push({ it, site: s, ord: String(it.time || it.pubdate || '') });
     }
@@ -1157,6 +1158,21 @@ function adultBlocked(it) {
 }
 // 成人模式开启时，整个「福利」大类连同入口一并隐藏
 function bucketHidden(name) { return adultModeOn() && (name === '福利' || name === '私享' || name === '暗格'); }
+
+/* 「最新」页只要普通影视：成人源整站不参与，条目分类也必须是正经大类。
+   这一条不受屏蔽开关影响——最新页是门面，永远只放普通电影/电视剧/综艺这些。 */
+const LATEST_OK_BUCKET = ['电影', '电视剧', '动漫', '综艺', '纪录片', '短剧', '少儿'];
+function latestSiteOk(s) {
+  const meta = (S.srcMeta || {})[s.key];
+  if (meta && meta.adult) return false;                     // 分类同步完就知道它是纯成人库
+  const fb = s.forceBucket || '';
+  return !(fb === '福利' || fb === '私享' || fb === '暗格');  // 同步还没完成时的兜底
+}
+function latestItemOk(it) {
+  if (adultType(it.typeName)) return false;                 // 分类名带露骨词
+  if (ADULT_NAME_RE.test(String(it.name || ''))) return false; // 片名带露骨词
+  return LATEST_OK_BUCKET.indexOf(latestBucketOf(it)) >= 0;  // 福利、体育、其他、认不出的全不要
+}
 
 // 体育大类里混着成人片（采集站把成人片塞进 UFC / 格斗 这类标签，分类名写的却是别的）。
 // 屏蔽开启时，体育只认“分类名像体育”的条目，其余一概不放进来。
