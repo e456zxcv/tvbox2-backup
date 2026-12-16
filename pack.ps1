@@ -1,4 +1,4 @@
-param([switch]$NoZip)
+param([switch]$NoZip, [switch]$CleanOld)
 
 # 打整包：Electron 运行时 + resources\app（package.json + src），输出 dist\TVBox2 与 zip
 $ErrorActionPreference = 'Stop'
@@ -85,7 +85,12 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($dist, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 $zs = [math]::Round(((Get-Item $zip).Length / 1MB), 1)
 Write-Host "安装包：$zip  ($zs MB)"
-# 每次出新包就把旧安装包删掉，只留这一版（用户要求：更新即删旧）
-Get-ChildItem (Join-Path $root 'TVBox2-*.zip') |
-  Where-Object { $_.Name -ne "TVBox2-$ver.zip" -and $_.Name -notlike '*backup*' } |
-  ForEach-Object { Write-Host ('删掉旧包：' + $_.Name); Remove-Item $_.FullName -Force }
+# 旧包默认留着：新版万一有毛病，拿它回滚。确认没问题再加 -CleanOld 一次清掉
+$oldPkg = @(Get-ChildItem (Join-Path $root 'TVBox2-*.zip') |
+  Where-Object { $_.Name -ne "TVBox2-$ver.zip" -and $_.Name -notlike '*backup*' })
+if ($CleanOld) {
+  $oldPkg | ForEach-Object { Write-Host ('删掉旧包：' + $_.Name); Remove-Item $_.FullName -Force }
+} elseif ($oldPkg.Count -gt 0) {
+  Write-Host ('旧包先留着（要回滚就用它）：' + (($oldPkg | ForEach-Object { $_.Name }) -join ', '))
+  Write-Host '新版验证没问题后，跑 pack.ps1 -CleanOld 清掉旧包。'
+}
