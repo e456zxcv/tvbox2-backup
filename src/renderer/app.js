@@ -871,7 +871,7 @@ async function renderHomeRows(inner) {
 }
 
 /* ---------------- 最新更新（跨源聚合落地页，替代原首页） ---------------- */
-const LATEST_CAP = 300;
+const LATEST_CAP = 1200;
 function latestBucketOf(it) {
   let b = bucketOf(it.typeName);
   if (!b && isMovieType(it.typeName)) b = '电影';
@@ -935,12 +935,35 @@ function paintLatestChips(st) {
 }
 
 function paintLatestGrid(st) {
-  clear(st.grid);
   const list = st.items.filter((x) => st.filter === '全部' || latestBucketOf(x.it) === st.filter);
-  for (const x of list.slice(0, LATEST_CAP)) {
+  const want = list.slice(0, LATEST_CAP);
+  // 首屏到的条目时间还乱着，整块重画最省事；往后翻页都是更早的片子，只往末尾追加，
+  // 不然一千多条每 160ms 重画一次，滚动直接卡死。
+  // 一旦有旧卡片被挤出列表（同名去重会淘汰先前那条），顺序就乱了，干脆整块重画。
+  const keep = new Set(want.map((x) => x.site.key + '|' + x.it.id));
+  let repaint = st.paintFilter !== st.filter || (st.page || 1) <= 1;
+  if (!repaint && st.paintKeys) {
+    for (const k of st.paintKeys) {
+      if (!keep.has(k)) { repaint = true; break; }
+    }
+  }
+  if (repaint) {
+    clear(st.grid);
+    st.paintKeys = new Set();
+    st.paintFilter = st.filter;
+  } else if (!st.paintKeys) {
+    clear(st.grid);
+    st.paintKeys = new Set();
+  }
+  for (const x of want) {
+    const k = x.site.key + '|' + x.it.id;
+    if (st.paintKeys.has(k)) continue;
+    st.paintKeys.add(k);
     st.grid.append(movieCard(x.it, x.site, () => openDetail(x.site, x.it)));
   }
-  if (!list.length) st.grid.append(el('div', 'empty', st.done ? '这个筛选下暂时没有条目' : '正在取内容…'));
+  const ph = st.grid.querySelector('.empty');
+  if (ph && want.length) ph.remove();
+  if (!st.grid.children.length) st.grid.append(el('div', 'empty', st.done ? '这个筛选下暂时没有条目' : '正在取内容…'));
 }
 
 /* ---------------- 站点健康记录（谁慢、谁连不上） ----------------
@@ -990,7 +1013,7 @@ function readLatestCache() {
 }
 function writeLatestCache(items) {
   try {
-    const slim = items.slice(0, 240).map((x) => ({ k: x.site.key, it: x.it, ord: x.ord }));
+    const slim = items.slice(0, 600).map((x) => ({ k: x.site.key, it: x.it, ord: x.ord }));
     localStorage.setItem(LATEST_CACHE_KEY, JSON.stringify({ ts: Date.now(), items: slim }));
   } catch (e) { /* 存不下就不存，不影响功能 */ }
 }
