@@ -1814,7 +1814,7 @@ async function loadListMore() {
   const pool = [];
   const batch = [];   // 先攒着，最后一并进 DOM，避免几十次重排
   // 滚动列表有上限：翻太多页后图片解码占内存，越滚越卡
-  const CAP = 300;
+  const CAP = 1200;
   let added = 0;
   for (const { t, r } of results) {
     if (!r.ok) continue;
