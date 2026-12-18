@@ -1597,7 +1597,9 @@ function picFetch(u, redirects) {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36',
         'Accept': 'image/avif,image/webp,image/*,*/*;q=0.8',
       },
-      timeout: 7000,
+      // 部分图床（比如 mtzy2）单张要 5 秒以上，7 秒死线会把它整排判死、卡片只能显示占位块。
+      // 放宽到 12 秒；真挂住的连接还有渲染层 20 秒的兜底，不会无限等。
+      timeout: 12000,
     };
     const ref = picReferer(u);
     if (ref) opts.headers.Referer = ref;

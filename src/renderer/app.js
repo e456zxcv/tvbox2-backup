@@ -325,6 +325,10 @@ function buildCats() {
    这样 renderBucket / listTargets 那套现成的列表、翻页、出图逻辑可以原样复用，
    只是数据被限制在这一个站里。 */
 const SRC_PREFIX = '@src:';
+/* 成人库的招牌分类名。正经影视站不会把分类起成这些，
+   所以用它判断「这个源本身是不是成人站」，比看片名可靠。 */
+const ADULT_CAT_RE = /伦理|写真|三级|情色|成人|无码|無码|有码|里番|自慰|巨乳|少妇|熟女|人妻|制服诱惑|丝袜|自拍|偷拍|野战|户外|春色|探花|传媒|麻豆|果冻|蜜桃|天美|精东|星空无限|糖心|swag|黑料|网曝|主播|视讯|大秀|女同|男同|同性|SM|调教|猎奇|重口|角色扮演|乱伦|强奸|中出|内射|口交|颜射|无修|露点|私房|外围|约炮|包养|国产视频|国产专区|国产传媒|日本无码|日本有码|中文字幕区/i;
+
 function buildSiteCats(out) {
   S.srcMeta = {};
   for (const s of enabledSites()) {
@@ -339,15 +343,27 @@ function buildSiteCats(out) {
       if (!m.has(s.key)) m.set(s.key, []);
       m.get(s.key).push(leaf.id);
     }
-    // 判断「非普通源」：配了成人 forceBucket 的，整站算非普通；
-    // 其余看它自己的分类落点——只有挂在福利/私享/暗格、完全进不了影视大类（连「伦理片」都不带的纯成人库）才算，
-    // 否则普通采集站带一两个伦理片分类就被误判了
+    // 判断「非普通源」：正常的进普通组，不正常的进非普通组。
+    // 三层判据，命中任意一条就算非普通：
+    //   1. 站点配置写了成人 forceBucket（手工认定，最优先）
+    //   2. 招牌分类就是成人向的（传媒厂牌、专区、无码有码、探花、主播大秀…）
+    //      且整个站一个正经大类都没有 —— 这种站换个名字也躲不掉
+    //   3. 成人向分类占到全部分类的一半以上 —— 不管剩几个正经分类，主体就是成人库
+    // 正经采集站带一两个「伦理」分类（比如天涯资源 38 个分类里就 1 个）仍算普通源。
     const NORMAL_BUCKETS = ['电影', '电视剧', '动漫', '综艺', '纪录片', '短剧', '体育', '少儿'];
     const usedBuckets = new Set(collectLeaves(r.classes, s.forceBucket, s.forceSub, s.dropTypes).map((l) => l.bucket));
     const adultHit = usedBuckets.has('福利') || usedBuckets.has('私享') || usedBuckets.has('暗格');
+    const hasNormal = NORMAL_BUCKETS.some((x) => usedBuckets.has(x));
+    const allCats = (r.classes || []);
+    const adultCats = allCats.filter((c) => ADULT_CAT_RE.test(String(c.name || '')));
+    const adultRatio = allCats.length ? adultCats.length / allCats.length : 0;
     const adult = s.forceBucket === '福利' || s.forceBucket === '私享' || s.forceBucket === '暗格'
-      || (adultHit && !NORMAL_BUCKETS.some((x) => usedBuckets.has(x)));
-    S.srcMeta[s.key] = { adult, subs: subs.size };
+      || (adultHit && !hasNormal)
+      || (adultCats.length >= 2 && !hasNormal)
+      || (allCats.length >= 5 && adultRatio >= 0.5)
+      || (adultCats.length >= 8 && adultRatio >= 0.3);
+    // 分类少的站（两三个）比例容易失真，不给它按比例定罪，只认招牌分类和手工标记
+    S.srcMeta[s.key] = { adult, subs: subs.size, adultCats: adultCats.length, ratio: adultRatio };
     out.set(SRC_PREFIX + s.key, { subs, sites: new Set([s.key]), src: s.key });
   }
 }
@@ -1375,17 +1391,32 @@ function loadThumbs() {
 
   // 这个图床对同一 IP 的并发很敏感：一次丢十几张进去，会集体卡到 20 秒一个字都不回；
   // 单张单独请求 0.8 秒就回来了。所以全程序共用一个队列，最多 6 张在路上，谁回来谁补位。
+  // 排队的先后必须跟着眼睛走：视口内的插队，视口外 600px 的排后面，队列太长就把远处的扔掉。
+  // 以前一律 push 到队尾，快速滚一遍就能堆几百张任务，再滚回顶部时首屏的图排在队尾，半天不出来。
   inView.slice(0, 6).forEach((c) => kick(c.img));
-  near.concat(inView.slice(6)).forEach((c) => _picQueue.push(c.img));
+  inView.slice(6).reverse().forEach((c) => enqueuePic(c.img, true));
+  near.slice(0, 18).forEach((c) => enqueuePic(c.img, false));
   pumpPics();
 }
 
 const _picQueue = [];
 let _picInflight = 0;
+function enqueuePic(img, front) {
+  if (!img || img.__q) return;
+  img.__q = 1;
+  if (front) _picQueue.unshift(img); else _picQueue.push(img);
+  // 远处的先不当真：队列超过 60 张就把队尾那些挤掉，等它们真进视口再排
+  while (_picQueue.length > 60) {
+    const drop = _picQueue.pop();
+    if (drop) drop.__q = 0;
+  }
+}
 function pumpPics() {
   while (_picInflight < 12 && _picQueue.length) {
     const img = _picQueue.shift();
-    if (!img || !document.body.contains(img) || !img.dataset.src) continue;
+    if (!img) continue;
+    img.__q = 0;
+    if (!document.body.contains(img) || !img.dataset.src) continue;
     kick(img);
   }
 }
