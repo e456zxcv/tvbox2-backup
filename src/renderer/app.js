@@ -225,7 +225,27 @@ loadHealth();
 // （以前只是把入口藏起来，站点还在照常被搜，所以体育里的 UFC 一搜就把成人片带出来了）
 const HIDDEN_BUCKETS = ['福利', '私享', '暗格'];
 const siteHidden = (s) => !!(s && adultModeOn() && HIDDEN_BUCKETS.indexOf(s.forceBucket) >= 0);
-const enabledSites = () => (S.cfg ? S.cfg.sites.filter((s) => s.enabled && !siteHidden(s)) : []);
+/* 收录规则：同一个源只留一个入口。
+   采集圈里同一套片库经常挂好几个域名——实测 丫丫 / 闪电 / 牛牛 / 最大资源·新 / 快车，
+   三页片名 97~100% 重合、分类完全一样；豪华 / 红牛 / 速播 / 急速 也是同一库；虎牙 / 金鹰 分类一模一样。
+   界面上就是几个长得一样的按钮，最新页还会把同一部片反复排上来。这里按 API 归一化后去重，先出现的留下。 */
+const apiNorm = (u) => String(u || '').trim().toLowerCase()
+  .replace(/^http:/, 'https:')
+  .replace(/\/+$/, '')
+  .replace(/\/api\.php\/provide\/vod$/i, '')
+  .replace(/\/api\.php\/provide\/vod\//i, '');
+function dedupeSites(list) {
+  const seen = new Set();
+  const out = [];
+  for (const s of list) {
+    const k = apiNorm(s.api) || ('name:' + String(s.name || '').trim());
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(s);
+  }
+  return out;
+}
+const enabledSites = () => (S.cfg ? dedupeSites(S.cfg.sites.filter((s) => s.enabled && !siteHidden(s))) : []);
 const siteByKey = (k) => (S.cfg ? S.cfg.sites.find((s) => s.key === k) : null);
 
 /* ---------------- 主题 ---------------- */
