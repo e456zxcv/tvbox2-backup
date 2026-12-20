@@ -255,7 +255,7 @@ async function boot() {
       setTimeout(async () => {
         const r = await api.ghCheck();
         if (r && r.ok && r.hasUpdate) {
-          toast('GitHub 上有新版本 ' + r.remoteSha.slice(0, 7) + '，到「设置 → 在线更新」点一下即可升级', 6000);
+          toast('GitHub 上有新版本 ' + (r.remoteVersion || r.remoteSha.slice(0, 7)) + '（当前 ' + (r.localVersion || '未知') + '），到「设置 → 在线更新」点一下即可升级', 6000);
         }
       }, 8000);
     }

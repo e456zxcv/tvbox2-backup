@@ -1415,6 +1415,17 @@ ipcMain.handle('gh:status', async () => {
   };
 });
 
+// 版本号比较：1.2.10 大于 1.2.9，别用字符串比
+function cmpVer(a, b) {
+  const pa = String(a || '').split(/[^\d]+/).filter((x) => x !== '').map(Number);
+  const pb = String(b || '').split(/[^\d]+/).filter((x) => x !== '').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const x = pa[i] || 0, y = pb[i] || 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
 ipcMain.handle('gh:check', async () => {
   const g = ghCfg();
   try {
@@ -1422,8 +1433,18 @@ ipcMain.handle('gh:check', async () => {
     if (!p) throw new Error('仓库地址格式不对，应形如 https://github.com/用户名/仓库名');
     const c = await UPD.fetchCommit({ owner: p.owner, repo: p.repo, branch: g.branch, token: g.token });
     const local = readBuild();
-    const hasUpdate = !!c.sha && c.sha.slice(0, 7) !== String(local.sha || '').slice(0, 7);
-    return { ok: true, remoteSha: c.sha, date: c.date, message: c.message, localSha: local.sha || '', localTime: local.time || '', hasUpdate, repoName: p.owner + '/' + p.repo };
+    // 以前只要 git sha 不一样就喊「有新版本」。可本地常常是「源码已经改成这一版、只是 build.json 里的 sha
+    // 还是上一条提交」，于是自己刚发完版重启就弹升级。现在以版本号为准：远端 pkg 的版本比本地新才算。
+    let packVer = '';
+    try {
+      const pack = await UPD.fetchPack({ owner: p.owner, repo: p.repo, branch: g.branch, token: g.token });
+      if (pack && pack.version) packVer = String(pack.version);
+    } catch (e) { /* 拿不到包信息就退回老办法 */ }
+    const localVer = String(local.version || '');
+    const hasUpdate = (packVer && localVer)
+      ? cmpVer(packVer, localVer) > 0
+      : (!!c.sha && c.sha.slice(0, 7) !== String(local.sha || '').slice(0, 7));
+    return { ok: true, remoteSha: c.sha, remoteVersion: packVer, localVersion: localVer, date: c.date, message: c.message, localSha: local.sha || '', localTime: local.time || '', hasUpdate, repoName: p.owner + '/' + p.repo };
   } catch (e) {
     return { ok: false, error: e.message };
   }
