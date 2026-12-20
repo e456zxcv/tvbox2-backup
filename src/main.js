@@ -38,11 +38,13 @@ function loadCfg() {
     const raw = fs.readFileSync(CFG_PATH, 'utf8');
     const cfg = JSON.parse(raw);
     if (!Array.isArray(cfg.sites) || !cfg.sites.length) cfg.sites = DEFAULT_SITES.slice();
-    // 老配置自动补齐新内置站点（已存在的 key 不动，保留用户的启用/停用选择）
+    // 老配置自动补齐新内置站点（已存在的 key 不动，保留用户的启用/停用选择）；
+    // 但用户删过的源（removedSites 里记着）绝不再补回来，删了就是删了。
     var have = {};
     cfg.sites.forEach(function (s) { if (s && s.key) have[s.key] = 1; });
+    var removed = Array.isArray(cfg.removedSites) ? cfg.removedSites : [];
     DEFAULT_SITES.forEach(function (d) {
-      if (!have[d.key]) cfg.sites.push(JSON.parse(JSON.stringify(d)));
+      if (!have[d.key] && removed.indexOf(d.key) < 0) cfg.sites.push(JSON.parse(JSON.stringify(d)));
     });
     // 扩展字段兜底：forceBucket / forceSub / dropTypes 决定「私享」「暗格」这些大项成不成型，
     // 老配置或某次保存把它们弄丢时，按 sites.local.json 补回来（已有值不覆盖）。
@@ -1083,7 +1085,8 @@ async function runCrawl() {
     };
     await Promise.all([0, 1, 2, 3].map(() => test()));
 
-    // 本轮新站之间内容雷同的，标出来（不删，交给用户自己决定）
+    // 本轮新站之间内容雷同的：收录规则是「有重复就不收」，所以直接丢掉，不再列表给用户看
+    // （以前只打个「与 X 雷同」的标，用户还得自己一个个点移除）
     for (let i = 0; i < added.length; i++) {
       for (let j = 0; j < i; j++) {
         const a = added[i].names;
@@ -1094,7 +1097,10 @@ async function runCrawl() {
         if (inter >= 3 || (minN && inter / minN >= 0.6)) { added[i].dupOf = added[j].name; break; }
       }
     }
+    const dupCount = added.filter((a) => a.dupOf).length;
+    added = added.filter((a) => !a.dupOf);
     added.forEach((a) => { delete a.names; });
+    if (dupCount) pushCrawl({ type: 'skip', dup: dupCount });
 
     // 3) 可用的直接写进站点清单
     const usedKeys = {};

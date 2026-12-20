@@ -3150,7 +3150,15 @@ async function renderSettings(fromNav) {
       rm.onclick = async () => {
         const cur = S.cfg.sites || [];
         const i = cur.findIndex((s) => s.key === a.key || s.api === a.api);
-        if (i >= 0) cur.splice(i, 1);
+        if (i >= 0) {
+          // 记进 removedSites：不记的话下次启动 loadCfg 会按内置站点把它补回来
+          const gone = cur[i];
+          cur.splice(i, 1);
+          if (gone && gone.key) {
+            if (!Array.isArray(S.cfg.removedSites)) S.cfg.removedSites = [];
+            if (S.cfg.removedSites.indexOf(gone.key) < 0) S.cfg.removedSites.push(gone.key);
+          }
+        }
         await api.saveCfg(S.cfg);
         toast('已移除 ' + (a.name || a.host));
         data.added = added.filter((x) => x !== a);
