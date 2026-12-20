@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, session, net } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, session, net, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -1645,6 +1645,29 @@ function picMime(buf) {
   return '';
 }
 
+/* 卡片封面显示宽度只有 152px，可采集站给的原图常常是 1000px 往上、单张 1~4MB。
+   原图直接落盘有三个代价：占磁盘、每次读出来转 base64 撑大三分之一塞进 IPC、渲染层还要解码一张巨图。
+   下载完就在主进程里缩到卡片够用的尺寸再存，一张从几百 KB 降到二三十 KB，后面每次进分类都是秒出。
+   缩不动（图本身小、或者格式解不了）就原样存，不改坏。 */
+const THUMB_W = 264;
+const THUMB_H = 380;
+function picShrink(buf) {
+  try {
+    const img = nativeImage.createFromBuffer(buf);
+    if (!img.isEmpty()) {
+      const { width, height } = img.getSize();
+      if (width > THUMB_W + 40 && height > 100) {
+        const scale = Math.max(THUMB_W / width, THUMB_H / height);
+        const nw = Math.max(THUMB_W, Math.round(width * scale));
+        const nh = Math.max(THUMB_H, Math.round(height * scale));
+        const out = img.resize({ width: nw, height: nh, quality: 'good' }).toJPEG(82);
+        if (out && out.length && out.length < buf.length) return out;
+      }
+    }
+  } catch (e) { /* 交给原图 */ }
+  return null;
+}
+
 function picFetch(u, redirects) {
   return new Promise((resolve) => {
     let mod;
@@ -1711,11 +1734,19 @@ async function picGetOne(u) {
   const file = path.join(PIC_CACHE, key);
   // 1) 本地已经有就直接用
   try {
-    const buf = fs.readFileSync(file);
-    const mime = picMime(buf);
+    let buf = fs.readFileSync(file);
+    let mime = picMime(buf);
     if (buf.length && mime) {
       // 摸一下时间，清理时按「最后使用」排序，常看的封面不会被砍掉
       try { const t = new Date(); fs.utimesSync(file, t, t); } catch (e) { /* ignore */ }
+      // 老缓存里存的是原图（实测最大 4MB），读到就顺手压一次并写回，之后这张就是小图
+      if (buf.length > 180 * 1024) {
+        const small = picShrink(buf);
+        if (small) {
+          try { fs.writeFileSync(file, small); } catch (e) { /* ignore */ }
+          buf = small; mime = 'image/jpeg';
+        }
+      }
       return 'data:' + mime + ';base64,' + buf.toString('base64');
     }
   } catch (e) { /* 没缓存，继续下载 */ }
@@ -1726,10 +1757,13 @@ async function picGetOne(u) {
     buf = await picFetch(u, 0);
   }
   if (!buf || !buf.length) return null;
-  const mime = picMime(buf);
-  if (!mime) return null;
-  try { fs.writeFileSync(file, buf); prunePicCache(false); } catch (e) { /* ignore */ }
-  return 'data:' + mime + ';base64,' + buf.toString('base64');
+  if (!picMime(buf)) return null;
+  // 存压缩图；压不动就存原图
+  const small = picShrink(buf);
+  const save = small || buf;
+  const smime = small ? 'image/jpeg' : picMime(buf);
+  try { fs.writeFileSync(file, save); prunePicCache(false); } catch (e) { /* ignore */ }
+  return 'data:' + smime + ';base64,' + save.toString('base64');
 }
 
 app.whenReady().then(() => {
