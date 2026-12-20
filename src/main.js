@@ -1598,6 +1598,42 @@ function picReferer(u) {
 const PIC_CACHE = path.join(DATA_DIR, 'imgcache');
 try { fs.mkdirSync(PIC_CACHE, { recursive: true }); } catch (e) { /* ignore */ }
 
+/* 封面缓存清理：落盘没有上限的话会一直涨（实测 6500 张 587MB，全堆在 data 目录）。
+   策略是超过 400MB 就按「最后使用时间」从旧到新删，砍到 300MB 为止；文件数超过 12000 也一样。
+   读命中时会摸一下 mtime，所以常用的封面不会被清掉，被删的是很久没出现过的片子。 */
+const PIC_CACHE_MAX_MB = 400;
+const PIC_CACHE_KEEP_MB = 300;
+const PIC_CACHE_MAX_FILES = 12000;
+let _picPruneAt = 0;
+function prunePicCache(force) {
+  const now = Date.now();
+  if (!force && now - _picPruneAt < 5 * 60 * 1000) return;   // 五分钟最多扫一次
+  _picPruneAt = now;
+  let list;
+  try { list = fs.readdirSync(PIC_CACHE); } catch (e) { return; }
+  let total = 0;
+  const items = [];
+  for (const name of list) {
+    const fp = path.join(PIC_CACHE, name);
+    try {
+      const st = fs.statSync(fp);
+      if (!st.isFile()) continue;
+      total += st.size;
+      items.push({ fp, size: st.size, at: st.mtimeMs });
+    } catch (e) { /* 并发删掉了就算了 */ }
+  }
+  const overSize = total > PIC_CACHE_MAX_MB * 1024 * 1024;
+  const overCount = items.length > PIC_CACHE_MAX_FILES;
+  if (!overSize && !overCount) return;
+  items.sort((a, b) => a.at - b.at);
+  let freed = 0;
+  let left = items.length;
+  for (const it of items) {
+    if (total - freed <= PIC_CACHE_KEEP_MB * 1024 * 1024 && left <= PIC_CACHE_MAX_FILES) break;
+    try { fs.unlinkSync(it.fp); freed += it.size; left -= 1; } catch (e) { /* ignore */ }
+  }
+}
+
 function picKey(u) {
   return require('crypto').createHash('md5').update(u).digest('hex');
 }
@@ -1677,7 +1713,11 @@ async function picGetOne(u) {
   try {
     const buf = fs.readFileSync(file);
     const mime = picMime(buf);
-    if (buf.length && mime) return 'data:' + mime + ';base64,' + buf.toString('base64');
+    if (buf.length && mime) {
+      // 摸一下时间，清理时按「最后使用」排序，常看的封面不会被砍掉
+      try { const t = new Date(); fs.utimesSync(file, t, t); } catch (e) { /* ignore */ }
+      return 'data:' + mime + ';base64,' + buf.toString('base64');
+    }
   } catch (e) { /* 没缓存，继续下载 */ }
   // 2) 下载，失败再给一次机会（图床偶尔单个对象抽风）
   let buf = await picFetch(u, 0);
@@ -1688,11 +1728,13 @@ async function picGetOne(u) {
   if (!buf || !buf.length) return null;
   const mime = picMime(buf);
   if (!mime) return null;
-  try { fs.writeFileSync(file, buf); } catch (e) { /* ignore */ }
+  try { fs.writeFileSync(file, buf); prunePicCache(false); } catch (e) { /* ignore */ }
   return 'data:' + mime + ';base64,' + buf.toString('base64');
 }
 
 app.whenReady().then(() => {
+  // 手上有历史包袱（实测 587MB），启动后先悄悄瘦一次；延迟到界面跑起来再干
+  setTimeout(() => { try { prunePicCache(true); } catch (e) { /* ignore */ } }, 25000);
   ipcMain.handle('pic:get', async (_e, url) => {
     try {
       if (!/^https?:\/\//i.test(String(url || ''))) return null;
