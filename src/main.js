@@ -1766,9 +1766,38 @@ async function picGetOne(u) {
   return 'data:' + smime + ';base64,' + save.toString('base64');
 }
 
+/* 老缓存都是原图，靠「读到才压」得等用户滚到那一屏。这里每次启动在后台慢慢压一批，
+   一次 450 张、每张之间歇 15ms，不抢界面和下载的 CPU。压过的下次就不用再压。 */
+function shrinkOldCache(limit) {
+  let names;
+  try { names = fs.readdirSync(PIC_CACHE); } catch (e) { return; }
+  let done = 0;
+  const tick = () => {
+    if (done >= limit) return;
+    const name = names.shift();
+    if (!name) return;
+    try {
+      const fp = path.join(PIC_CACHE, name);
+      const st = fs.statSync(fp);
+      if (st.size > 180 * 1024) {
+        const buf = fs.readFileSync(fp);
+        if (picMime(buf)) {
+          const small = picShrink(buf);
+          if (small) { fs.writeFileSync(fp, small); done += 1; }
+        }
+      }
+    } catch (e) { /* ignore */ }
+    setTimeout(tick, 15);
+  };
+  setTimeout(tick, 300);
+}
+
 app.whenReady().then(() => {
   // 手上有历史包袱（实测 587MB），启动后先悄悄瘦一次；延迟到界面跑起来再干
-  setTimeout(() => { try { prunePicCache(true); } catch (e) { /* ignore */ } }, 25000);
+  setTimeout(() => {
+    try { prunePicCache(true); } catch (e) { /* ignore */ }
+    try { shrinkOldCache(450); } catch (e) { /* ignore */ }
+  }, 25000);
   ipcMain.handle('pic:get', async (_e, url) => {
     try {
       if (!/^https?:\/\//i.test(String(url || ''))) return null;
