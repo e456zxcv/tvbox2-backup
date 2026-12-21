@@ -1263,3 +1263,27 @@ body { overflow: hidden; }
 .sidebar .nav-src:hover .src-ico,
 .sidebar .nav-src.open .src-ico { color: var(--accent2); transform: scale(1.06); }
 .sidebar .nav-src .src-ico i { display: none; }
+
+/* 源按钮底色区分：普通源=绿，非普通源=黄；分组标题已去掉，全靠底色认 */
+.src-group-t { display: none; }
+.src-group + .src-group { margin-top: 12px; }
+.src-item.ok {
+  background: rgba(39, 174, 96, .62);
+  border-color: rgba(39, 174, 96, .85);
+  color: #fff;
+}
+.src-item.ok:hover {
+  background: rgba(39, 174, 96, .82);
+  border-color: #27ae60;
+  color: #fff;
+}
+.src-item.odd {
+  background: rgba(214, 158, 10, .62);
+  border-color: rgba(214, 158, 10, .85);
+  color: #fff;
+}
+.src-item.odd:hover {
+  background: rgba(214, 158, 10, .82);
+  border-color: #d69e0a;
+  color: #fff;
+}

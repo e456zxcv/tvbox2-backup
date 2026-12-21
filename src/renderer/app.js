@@ -496,13 +496,13 @@ function buildNav(active) {
   }
   priv.sort((a, b) => (a.name > b.name ? 1 : -1));
   norm.sort((a, b) => (a.name > b.name ? 1 : -1));
-  const group = (title, list) => {
+  const group = (list, kind) => {
     if (!list.length) return;
     const g = el('div', 'src-group');
-    g.append(el('div', 'src-group-t', title));
     const box = el('div', 'src-list');
     for (const s of list) {
-      const it = el('div', 'src-item', s.name);
+      // 不再写「普通源 / 非普通源」的分组标题，直接靠按钮底色区分：普通绿、非普通黄
+      const it = el('div', 'src-item ' + kind, s.name);
       it.title = s.api;
       it.onclick = async (ev) => {
         ev.stopPropagation();
@@ -523,8 +523,8 @@ function buildNav(active) {
     g.append(box);
     panel.append(g);
   };
-  group('普通源', norm);
-  if (!bucketHidden('私享')) group('非普通源', priv);
+  group(norm, 'ok');
+  if (!bucketHidden('私享')) group(priv, 'odd');
   srcWrap.append(panel);
   // 侧栏本身 overflow:hidden，面板放在里面会被裁掉，所以改成 fixed 定位，展开时按按钮的实际位置摆
   const placePanel = () => {
