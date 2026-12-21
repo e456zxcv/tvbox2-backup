@@ -1275,22 +1275,22 @@ body { overflow: hidden; }
 .src-group-t { display: none; }
 .src-group + .src-group { margin-top: 12px; }
 .src-item.ok {
-  background: rgba(34, 168, 90, .42);
-  border-color: rgba(30, 154, 82, .78);
+  background: rgba(124, 179, 66, .58);
+  border-color: rgba(104, 159, 56, .85);
   color: #c9326f;
 }
 .src-item.ok:hover {
-  background: rgba(34, 168, 90, .6);
-  border-color: #1e9a52;
+  background: rgba(124, 179, 66, .76);
+  border-color: #689f38;
   color: #a8265c;
 }
 .src-item.odd {
-  background: rgba(226, 160, 4, .48);
-  border-color: rgba(206, 145, 3, .82);
+  background: rgba(255, 241, 118, .85);
+  border-color: rgba(224, 208, 74, .95);
   color: #c9326f;
 }
 .src-item.odd:hover {
-  background: rgba(226, 160, 4, .66);
-  border-color: #ce9103;
+  background: rgba(255, 236, 66, .95);
+  border-color: #ded03a;
   color: #a8265c;
 }
