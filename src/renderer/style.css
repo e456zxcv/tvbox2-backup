@@ -1275,13 +1275,13 @@ body { overflow: hidden; }
 .src-group-t { display: none; }
 .src-group + .src-group { margin-top: 12px; }
 .src-item.ok {
-  background: rgba(124, 179, 66, .58);
-  border-color: rgba(104, 159, 56, .85);
+  background: rgba(100, 181, 246, .58);
+  border-color: rgba(66, 165, 245, .85);
   color: #c9326f;
 }
 .src-item.ok:hover {
-  background: rgba(124, 179, 66, .76);
-  border-color: #689f38;
+  background: rgba(100, 181, 246, .78);
+  border-color: #1e88e5;
   color: #a8265c;
 }
 .src-item.odd {
