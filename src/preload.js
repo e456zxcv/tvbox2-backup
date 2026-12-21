@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
+  // 工程版/演示版为 true，打包出来的正式版为 false；界面只在 true 时显示「演示」标
+  demo: process.argv.indexOf('--kh-demo') >= 0,
   loadCfg: () => ipcRenderer.invoke('cfg:load'),
   saveCfg: (cfg) => ipcRenderer.invoke('cfg:save', cfg),
   pinHash: (pin, salt) => ipcRenderer.invoke('cfg:pinHash', { pin, salt }),

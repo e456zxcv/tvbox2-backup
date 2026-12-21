@@ -264,6 +264,12 @@ function applyTheme(k) {
 /* ---------------- 启动 ---------------- */
 async function boot() {
   S.cfg = await api.loadCfg();
+  // 工程版/演示版才有「演示」标（api.demo 由主进程按是否打包传入），正式版一个字都不会多
+  if (api.demo) {
+    const dt = document.getElementById('demo-tag');
+    if (dt) dt.style.display = 'inline-flex';
+    document.title = '葵花播放器 演示';
+  }
   applyTheme(S.cfg && S.cfg.ui ? S.cfg.ui.theme : 'dark');
   renderHome();
   // 后台拉分类

@@ -1264,6 +1264,22 @@ body { overflow: hidden; }
 .sidebar .nav-src.open .src-ico { color: var(--accent2); transform: scale(1.06); }
 .sidebar .nav-src .src-ico i { display: none; }
 
+/* 工程版/演示版的「演示」标：默认藏起来，只有 api.demo 为真时才显示 */
+.demo-tag {
+  display: none;
+  align-items: center;
+  margin-left: 7px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  letter-spacing: .5px;
+  line-height: 16px;
+  border-radius: 999px;
+  color: #c9326f;
+  border: 1px solid rgba(239, 122, 160, .65);
+  background: rgba(239, 122, 160, .14);
+  vertical-align: middle;
+}
+
 /* 源按钮底色区分：普通源=绿，非普通源=黄；分组标题已去掉，全靠底色认 */
 /* 底色只做淡色标记，字统一用软件那个粉色，面板也不留白底 */
 .src-panel {
@@ -1275,22 +1291,22 @@ body { overflow: hidden; }
 .src-group-t { display: none; }
 .src-group + .src-group { margin-top: 12px; }
 .src-item.ok {
-  background: rgba(100, 181, 246, .58);
-  border-color: rgba(66, 165, 245, .85);
-  color: #c9326f;
+  background: rgba(100, 181, 246, .34);
+  border-color: rgba(66, 165, 245, .70);
+  color: #b02a68;
 }
 .src-item.ok:hover {
-  background: rgba(100, 181, 246, .78);
-  border-color: #1e88e5;
-  color: #a8265c;
+  background: rgba(100, 181, 246, .52);
+  border-color: #42a5f5;
+  color: #8f1f52;
 }
 .src-item.odd {
-  background: rgba(255, 241, 118, .85);
-  border-color: rgba(224, 208, 74, .95);
-  color: #c9326f;
+  background: rgba(179, 157, 219, .42);
+  border-color: rgba(149, 117, 205, .72);
+  color: #b02a68;
 }
 .src-item.odd:hover {
-  background: rgba(255, 236, 66, .95);
-  border-color: #ded03a;
-  color: #a8265c;
+  background: rgba(179, 157, 219, .62);
+  border-color: #9575cd;
+  color: #8f1f52;
 }

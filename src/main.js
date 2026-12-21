@@ -1562,7 +1562,7 @@ function createWindow() {
     minWidth: 1000,
     minHeight: 640,
     backgroundColor: '#0d1017',
-    title: '葵花播放器',
+    title: app.isPackaged ? '葵花播放器' : '葵花播放器 演示',
     icon: path.join(__dirname, 'assets', 'icon.ico'),
     show: false,
     autoHideMenuBar: true,
@@ -1571,11 +1571,15 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      // 未打包（工程版/演示版）时带上这个参数，界面右上角会显示「演示」标；
+      // 打包出来的正式版 search 为空，看不到任何演示字样。
+      additionalArguments: app.isPackaged ? [] : ['--kh-demo'],
     },
   });
   Menu.setApplicationMenu(null);
   win.once('ready-to-show', () => win.show());
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  if (!app.isPackaged) win.setTitle('葵花播放器 演示');
   return win;
 }
 
