@@ -1265,25 +1265,32 @@ body { overflow: hidden; }
 .sidebar .nav-src .src-ico i { display: none; }
 
 /* 源按钮底色区分：普通源=绿，非普通源=黄；分组标题已去掉，全靠底色认 */
+/* 底色只做淡色标记，字统一用软件那个粉色，面板也不留白底 */
+.src-panel {
+  background: #fff4f8;
+  border-color: rgba(239, 122, 160, .38);
+  box-shadow: 0 18px 44px rgba(214, 96, 135, .18);
+}
+.src-panel-tip { color: #c05a83; border-bottom-color: rgba(239, 122, 160, .28); }
 .src-group-t { display: none; }
 .src-group + .src-group { margin-top: 12px; }
 .src-item.ok {
-  background: rgba(39, 174, 96, .62);
-  border-color: rgba(39, 174, 96, .85);
-  color: #fff;
+  background: rgba(39, 174, 96, .16);
+  border-color: rgba(39, 174, 96, .46);
+  color: #d4407c;
 }
 .src-item.ok:hover {
-  background: rgba(39, 174, 96, .82);
+  background: rgba(39, 174, 96, .28);
   border-color: #27ae60;
-  color: #fff;
+  color: #b02f66;
 }
 .src-item.odd {
-  background: rgba(214, 158, 10, .62);
-  border-color: rgba(214, 158, 10, .85);
-  color: #fff;
+  background: rgba(214, 158, 10, .18);
+  border-color: rgba(214, 158, 10, .5);
+  color: #d4407c;
 }
 .src-item.odd:hover {
-  background: rgba(214, 158, 10, .82);
+  background: rgba(214, 158, 10, .3);
   border-color: #d69e0a;
-  color: #fff;
+  color: #b02f66;
 }
