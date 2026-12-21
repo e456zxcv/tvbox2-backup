@@ -1,12 +1,12 @@
 {
-  "version": "0.3.43",
-  "name": "TVBox2-0.3.43.zip",
-  "size": 131953774,
-  "sha256": "2272b2c879112aa285285c0addf1d97f6a2b8a821a2db0db598fca8f1a0865db",
+  "version": "0.3.44",
+  "name": "TVBox2-0.3.44.zip",
+  "size": 131954436,
+  "sha256": "0b9f72b801bbe1a0f66ad1fa677ff75dddcc4a861d77dd39eeb89e32d802c044",
   "parts": [
-    "TVBox2-0.3.43.zip.part01",
-    "TVBox2-0.3.43.zip.part02",
-    "TVBox2-0.3.43.zip.part03"
+    "TVBox2-0.3.44.zip.part01",
+    "TVBox2-0.3.44.zip.part02",
+    "TVBox2-0.3.44.zip.part03"
   ],
-  "built": "2026-12-21 18:57"
+  "built": "2026-12-21 20:26"
 }
