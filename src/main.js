@@ -913,8 +913,25 @@ async function runCheck(keys) {
     out.sort((a, b) => (order[a.key] ?? 99) - (order[b.key] ?? 99));
     const data = { time: Date.now(), total: sites.length, okCount: out.filter((x) => x.ok).length, items: out };
     writeCheck(data);
-    pushCheck({ type: 'done', data });
-    return Object.assign({ ok: true }, data);
+
+    // 记健康度；开着自动删除就顺手把长期没内容的源清掉
+    const health = trackHealth(out);
+    writeHealth(health);
+    const dropped = [];
+    const dropOn = ((cfg.ui && cfg.ui.autoDrop) || {}).on !== false;
+    if (dropOn) {
+      for (const s of pickDeadSites(health, cfg.sites || [])) {
+        const i = (cfg.sites || []).findIndex((x) => x && x.key === s.key);
+        if (i < 0) continue;
+        cfg.sites.splice(i, 1);
+        if (!Array.isArray(cfg.removedSites)) cfg.removedSites = [];
+        if (cfg.removedSites.indexOf(s.key) < 0) cfg.removedSites.push(s.key);
+        dropped.push({ key: s.key, name: s.name || s.key });
+      }
+      if (dropped.length) fs.writeFileSync(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+    }
+    pushCheck({ type: 'done', data, dropped });
+    return Object.assign({ ok: true }, data, { dropped });
   } catch (e) {
     return { ok: false, error: e.message };
   } finally {
@@ -940,6 +957,73 @@ ipcMain.handle('check:autoGet', () => {
     const c = (cfg.ui && cfg.ui.siteCheck) || {};
     return { auto: c.auto !== false, last: readCheck().time || 0 };
   } catch (e) { return { auto: true, last: 0 }; }
+});
+
+// ---------- 源健康度：连续几轮都没内容，自动删掉 ----------
+// 「等几天」和「开几次」两个条件同时满足才删，单靠次数会被一次断网带偏，
+// 单靠天数会被一次误判带偏。默认：连续 6 轮没内容 且 最早那轮距今 3 天。
+const HEALTH_PATH = path.join(DATA_DIR, 'site-health.json');
+const DROP_FAILS = 6;
+const DROP_DAYS = 3;
+
+function readHealth() {
+  try {
+    const d = JSON.parse(fs.readFileSync(HEALTH_PATH, 'utf8'));
+    return d && typeof d === 'object' ? d : {};
+  } catch (e) { return {}; }
+}
+function writeHealth(h) {
+  try { fs.writeFileSync(HEALTH_PATH, JSON.stringify(h, null, 1), 'utf8'); } catch (e) { /* ignore */ }
+}
+
+// 每轮巡检完记一笔：活着就清零，没内容就 +1，并记住第一轮失败的时间
+function trackHealth(items) {
+  const h = readHealth();
+  const now = Date.now();
+  for (const it of items || []) {
+    if (!it || !it.key) continue;
+    const rec = h[it.key] || (h[it.key] = { name: '', api: '', fails: 0, first: 0, last: 0, lastOk: 0 });
+    rec.name = it.name || rec.name || it.key;
+    rec.last = now;
+    if (it.ok) { rec.fails = 0; rec.first = 0; rec.lastOk = now; }
+    else { rec.fails = (rec.fails || 0) + 1; if (!rec.first) rec.first = now; }
+  }
+  return h;
+}
+
+// 只负责挑出该删的，不动配置
+function pickDeadSites(h, sites) {
+  const now = Date.now();
+  const out = [];
+  for (const s of sites || []) {
+    if (!s || !s.key || s.enabled === false) continue;
+    const rec = h[s.key];
+    if (!rec || (rec.fails || 0) < DROP_FAILS) continue;
+    if (now - (rec.first || now) < DROP_DAYS * 86400000) continue;
+    out.push(s);
+  }
+  // 全灭保护：要删的超过一半，多半是你这边断网 / 内核没起，这一轮一律不删
+  const alive = (sites || []).filter((s) => s && s.enabled !== false).length;
+  if (out.length && out.length > Math.max(2, Math.floor(alive / 2))) return [];
+  return out;
+}
+
+ipcMain.handle('check:health', () => readHealth());
+ipcMain.handle('drop:get', () => {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
+    const c = (cfg.ui && cfg.ui.autoDrop) || {};
+    return { on: c.on !== false, fails: DROP_FAILS, days: DROP_DAYS };
+  } catch (e) { return { on: true, fails: DROP_FAILS, days: DROP_DAYS }; }
+});
+ipcMain.handle('drop:set', (_e, { on } = {}) => {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
+    cfg.ui = cfg.ui || {};
+    cfg.ui.autoDrop = Object.assign({}, cfg.ui.autoDrop || {}, { on: !!on });
+    fs.writeFileSync(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+    return { ok: true, on: !!on };
+  } catch (e) { return { ok: false, error: e.message }; }
 });
 
 // ---------- 找源（爬全网公开配置，抽出接口、测通、自动加进来） ----------

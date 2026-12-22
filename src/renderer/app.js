@@ -3203,6 +3203,7 @@ async function renderSettings(fromNav) {
   /* ---- 源巡检（爬一遍看谁还活着） ---- */
   view.append(el('div', 'section-title', '源巡检'));
   const ckInfo = await api.checkAutoGet();
+  const dropInfo = await api.dropGet();
   const ckBox = el('div', 'theme-box');
   const ckAuto = el('input');
   ckAuto.type = 'checkbox';
@@ -3211,7 +3212,12 @@ async function renderSettings(fromNav) {
   ckAutoLab.prepend(ckAuto);
   const ckRun = el('button', 'btn primary', '立即爬一遍');
   const ckStat = el('span', 'loading', '');
-  ckBox.append(ckAutoLab, ckRun, ckStat);
+  const ckDrop = el('input');
+  ckDrop.type = 'checkbox';
+  ckDrop.checked = dropInfo.on !== false;
+  const ckDropLab = el('label', '', `连续 ${dropInfo.fails} 轮没内容、且拖过 ${dropInfo.days} 天，就自动删掉这个源`);
+  ckDropLab.prepend(ckDrop);
+  ckBox.append(ckAutoLab, ckDropLab, ckRun, ckStat);
   ckBox.style.cssText += ';flex-wrap:wrap;gap:10px;align-items:center';
   const ckList = el('div');
   ckList.style.cssText = 'margin-top:10px;display:flex;flex-direction:column;gap:6px';
@@ -3226,7 +3232,7 @@ async function renderSettings(fromNav) {
     return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
 
-  const paintCheck = (data) => {
+  const paintCheck = async (data) => {
     clear(ckList);
     const items = (data && data.items) || [];
     if (!items.length) {
@@ -3235,6 +3241,8 @@ async function renderSettings(fromNav) {
     }
     const okN = items.filter((x) => x.ok).length;
     ckStat.textContent = `上次：${fmtTime(data.time)} · ${okN}/${items.length} 个源有内容`;
+    let health = {};
+    try { health = (await api.checkHealth()) || {}; } catch (e) { health = {}; }
     for (const it of items) {
       const row = el('div');
       row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg2);font-size:13px';
@@ -3244,6 +3252,15 @@ async function renderSettings(fromNav) {
       nm.style.cssText = 'min-width:120px;color:var(--txt)';
       const st = el('span', '', it.ok ? `${it.count} 条 · ${it.ms}ms` : (it.error || '不通'));
       st.style.cssText = 'flex:1;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      // 连着几轮没内容就摆到明面上：再撑几轮它自己就没了
+      const rec = health[it.key];
+      if (rec && rec.fails > 0) {
+        const w = el('span', '', `已连续 ${rec.fails}/${dropInfo.fails} 轮没内容`);
+        w.style.cssText = 'color:#e6a23c;font-size:12px;white-space:nowrap';
+        row.append(dot, nm, st, w);
+      } else {
+        row.append(dot, nm, st);
+      }
       const site = (S.cfg.sites || []).find((s) => s.key === it.key);
       const btn = el('button', 'btn ghost', site && site.enabled === false ? '启用' : '停用');
       btn.style.cssText += ';padding:4px 12px;font-size:12px';
@@ -3254,7 +3271,7 @@ async function renderSettings(fromNav) {
         toast((site.name || site.key) + (site.enabled ? ' 已启用' : ' 已停用') + '，下次刷新生效');
         paintCheck(data);
       };
-      row.append(dot, nm, st, btn);
+      row.append(btn);
       ckList.append(row);
     }
   };
@@ -3264,10 +3281,23 @@ async function renderSettings(fromNav) {
     await api.checkAutoSet(ckAuto.checked);
     toast(ckAuto.checked ? '每次打开都会自动爬一遍' : '已关闭自动巡检');
   };
+  ckDrop.onchange = async () => {
+    const r = await api.dropSet(ckDrop.checked);
+    if (!r || !r.ok) { toast('没存上：' + ((r && r.error) || '未知原因')); return; }
+    toast(ckDrop.checked
+      ? `开着：连续 ${dropInfo.fails} 轮没内容、且拖过 ${dropInfo.days} 天就自动删`
+      : '已关闭自动删除，没内容的源会一直留着');
+  };
   api.onCheckProgress((p) => {
     if (p.type === 'start') ckStat.textContent = '正在爬，逐个站试接口…';
     else if (p.type === 'one') ckStat.textContent = `正在爬：${p.done}/${p.total}，刚测完 ${p.item.name || p.item.key}`;
-    else if (p.type === 'done') paintCheck(p.data);
+    else if (p.type === 'done') {
+      paintCheck(p.data);
+      if (p.dropped && p.dropped.length) {
+        toast('已自动删掉 ' + p.dropped.length + ' 个长期没内容的源：'
+          + p.dropped.map((x) => x.name || x.key).join('、'), 8000);
+      }
+    }
   });
   ckRun.onclick = async () => {
     ckRun.disabled = true;
