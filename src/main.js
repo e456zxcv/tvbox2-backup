@@ -1029,7 +1029,9 @@ ipcMain.handle('cms:cates', async (_e, req) => {
   const mid = moduleIdOf(q);
   if (mid) {
     try {
-      const classes = await MOD_POOL.request('cates', { moduleId: mid }, 90000);
+      // 原来给 90 秒，等于点一下源要干等着，界面还看不出是在等还是没有这个源。
+      // 实测最慢的剧果取分类约 22 秒，放到 25 秒够用，超了就明确告诉用户这个源没响应。
+      const classes = await MOD_POOL.request('cates', { moduleId: mid }, 25000);
       return { ok: true, classes, total: 0, ms: Date.now() - t0 };
     } catch (e) { return Object.assign(modFail(e), { ms: Date.now() - t0 }); }
   }

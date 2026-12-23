@@ -380,6 +380,38 @@ function buildCats() {
    这样 renderBucket / listTargets 那套现成的列表、翻页、出图逻辑可以原样复用，
    只是数据被限制在这一个站里。 */
 const SRC_PREFIX = '@src:';
+
+/* 点进一个源时它自己的分类可能还没到手（开机几十秒里都这样，模块源更慢，有的干脆要二十几秒）。
+   以前的做法是干等，等到了才换页，等不到就原地不动——点下去界面一点反应都没有，看着就是「点不开」。
+   现在改成：先把页面切过去，页面上明写正在读分类；读完填进去，读不到就把原因写在页面上，配一个重试。 */
+const SRC_PENDING = {};
+async function openSource(s, force) {
+  if (!s) return;
+  const bucket = SRC_PREFIX + s.key;
+  const ready = S.cats && S.cats.get(bucket) && !SRC_PENDING[s.key];
+  if (ready && !force) { renderBucket(bucket, '全部'); return; }
+  if (!S.cats) S.cats = new Map();
+  if (!S.cats.get(bucket)) S.cats.set(bucket, { subs: new Map(), sites: new Set([s.key]) });
+  SRC_PENDING[s.key] = '正在读取「' + s.name + '」的分类，稍等…';
+  renderBucket(bucket, '全部');
+  let r = null;
+  try { r = await api.cates(s.api); } catch (e) { r = { ok: false, error: (e && e.message) || '超时' }; }
+  if (r && r.ok) {
+    delete SRC_PENDING[s.key];
+    S.catesOk[s.key] = r;
+    S.cats = buildCats();
+    refreshStatusLine();
+    // 接口通了但一个能用的分类都没给：这种源照样进不去，也得说清楚，
+    // 否则 buildCats 重建后这个源的 bucket 直接消失，页面会永远停在「正在读取」。
+    if (!S.cats.get(bucket)) {
+      S.cats.set(bucket, { subs: new Map(), sites: new Set([s.key]) });
+      SRC_PENDING[s.key] = '这个源没响应：没给出可用的分类';
+    }
+  } else {
+    SRC_PENDING[s.key] = '这个源没响应：' + ((r && r.error) || '超时');
+  }
+  if (S.curBucket === bucket) renderBucket(bucket, S.curSub || '全部', true);
+}
 /* 成人库的招牌分类名。正经影视站不会把分类起成这些，
    所以用它判断「这个源本身是不是成人站」，比看片名可靠。 */
 const ADULT_CAT_RE = /伦理|写真|三级|情色|成人|无码|無码|有码|里番|自慰|巨乳|少妇|熟女|人妻|制服诱惑|丝袜|自拍|偷拍|野战|户外|春色|探花|传媒|麻豆|果冻|蜜桃|天美|精东|星空无限|糖心|swag|黑料|网曝|主播|视讯|大秀|女同|男同|同性|SM|调教|猎奇|重口|角色扮演|乱伦|强奸|中出|内射|口交|颜射|无修|露点|私房|外围|约炮|包养|国产视频|国产专区|国产传媒|日本无码|日本有码|中文字幕区/i;
@@ -542,16 +574,8 @@ function buildNav(active) {
       it.onclick = async (ev) => {
         ev.stopPropagation();
         srcWrap.classList.remove('open');
-        // 这个站的分类还没到手，就地为它拉一次，拉到了再进去
-        if (!S.cats || !S.cats.get(SRC_PREFIX + s.key)) {
-          it.classList.add('busy');
-          let r = null;
-          try { r = await api.cates(s.api); } catch (e) { r = { ok: false, error: e.message }; }
-          it.classList.remove('busy');
-          if (r && r.ok) { S.catesOk[s.key] = r; S.cats = buildCats(); refreshStatusLine(); }
-          else { toast('这个源分类没拉到：' + ((r && r.error) || '超时'), 4000); return; }
-        }
-        renderBucket(SRC_PREFIX + s.key, '全部');
+        it.classList.add('busy');
+        try { await openSource(s); } finally { it.classList.remove('busy'); }
       };
       box.append(it);
     }
@@ -1678,6 +1702,27 @@ function renderBucket(bucket, sub, fromNav) {
   backBtnTop.onclick = () => navBack();
   topBar.append(backBtnTop, el('span', 'hint', '回到上一页而不是首页'));
   view.append(topBar);
+
+  // 这个源的分类还在路上（或者干脆没拉到）：不摆空网格，直接说清楚现在是什么状况
+  if (isSrc) {
+    const key = String(bucket).slice(SRC_PREFIX.length);
+    const pend = SRC_PENDING[key];
+    if (pend) {
+      const s = siteByKey(key);
+      const failed = /没响应/.test(pend);
+      view.append(el('div', 'hint-line', '按源浏览：' + (s ? s.name : key) + ' · ' + pend));
+      if (failed) {
+        const retry = el('button', 'btn ghost back-sm', '重试这个源');
+        retry.onclick = () => openSource(s, true);
+        view.append(retry);
+      } else {
+        view.append(el('div', 'loading', '正在读取分类…'));
+      }
+      S.list = null;
+      S.kw = null;
+      return;
+    }
+  }
 
   const chips = el('div', 'chips');
   if (isSrc) {
