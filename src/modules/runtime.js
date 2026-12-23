@@ -320,6 +320,9 @@ class ModuleBox {
         const k = toBuf(key);
         const alg = k.length === 16 ? 'aes-128-cbc' : (k.length === 24 ? 'aes-192-cbc' : 'aes-256-cbc');
         const d = crypto.createDecipheriv(alg, k, toBuf(iv));
+        // Node 默认会自己剥掉 PKCS7 填充，而模块（笔盒、青空这类）解完还要自己校验末尾填充字节；
+        // 不关掉自动去填充，模块看到的最后一字节是明文 '}'，判成非法填充 → 报「数据解码失败」
+        d.setAutoPadding(false);
         return new Uint8Array(Buffer.concat([d.update(toBuf(data)), d.final()]));
       },
     };
