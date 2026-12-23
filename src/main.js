@@ -2036,7 +2036,9 @@ function prunePicCache(force) {
 }
 
 function picKey(u) {
-  return require('crypto').createHash('md5').update(u).digest('hex');
+  // 前面那版把笔盒那种 .txt 封面只解了开头 4096 字节，存下的是半张残图（约 4KB）。
+  // 换一个前缀，让那些坏缓存自然失效，不用去目录里一个个配对删除。
+  return 'k2_' + require('crypto').createHash('md5').update(u).digest('hex');
 }
 function picMime(buf) {
   if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
@@ -2113,6 +2115,33 @@ function picFetch(u, redirects) {
   });
 }
 
+/* 有的站点（笔盒这类）不直接给图：封面是一个 .txt，整段文本的前 4096 字节逐字节异或 0x12，
+   解出来是一行 “data:image/xxx;base64,...” 或者一个图片地址，站点前端自己转 blob 才显示。
+   所以浏览器能看到图，我们直连只看到乱码。这里照它同一套办法拆开；拆出来还是地址就再抓一层。 */
+const COVER_XOR = 0x12;
+async function coverUnwrap(buf, depth) {
+  if (!buf || !buf.length || depth > 1) return null;
+  // 只把开头 4096 字节翻回来，后面本来就是明文的 base64/地址，整段一起当文本看
+  const out = Buffer.from(buf);
+  const mask = Math.min(4096, out.length);
+  for (let i = 0; i < mask; i += 1) out[i] ^= COVER_XOR;
+  const text = out.toString('utf8');
+  const at = text.search(/;base64,/i);
+  if (at > 0) {
+    let b64 = text.slice(at + 8);
+    const cut = b64.search(/[^A-Za-z0-9+/=_-]/);
+    if (cut >= 0) b64 = b64.slice(0, cut);
+    const raw = Buffer.from(b64.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    if (raw.length && picMime(raw)) return raw;
+  }
+  const link = text.match(/https?:\/\/[^\s"'<>)\],;]+/);
+  if (!link) return null;
+  const next = await picFetch(link[0], 0);
+  if (!next || !next.length) return null;
+  if (picMime(next)) return next;
+  return await coverUnwrap(next, depth + 1);
+}
+
 // 固定 6 个并发，谁回来谁接下一个
 const picQueue = [];
 let picActive = 0;
@@ -2158,7 +2187,8 @@ async function picGetOne(u) {
     buf = await picFetch(u, 0);
   }
   if (!buf || !buf.length) return null;
-  if (!picMime(buf)) return null;
+  if (!picMime(buf)) buf = await coverUnwrap(buf, 0);
+  if (!buf || !buf.length || !picMime(buf)) return null;
   // 存压缩图；压不动就存原图
   const small = picShrink(buf);
   const save = small || buf;
