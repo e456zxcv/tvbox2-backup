@@ -79,9 +79,11 @@ function loadCfg() {
         fs.writeFileSync(CFG_PATH, JSON.stringify(fresh2, null, 2), 'utf8');
       } catch (e) { /* ignore */ }
     }
-    return Object.assign({}, DEFAULT_CFG, cfg);
+    // 模块目录里的每个模块都算一个源，进配置后跟普通源一样参与分类、搜索、列表
+    cfg = installModuleSites(Object.assign({}, DEFAULT_CFG, cfg));
+    return cfg;
   } catch (e) {
-    return JSON.parse(JSON.stringify(DEFAULT_CFG));
+    return installModuleSites(JSON.parse(JSON.stringify(DEFAULT_CFG)));
   }
 }
 
@@ -119,6 +121,234 @@ function reloadProxy() {
   PROXY_ADDR = CORE_RUNNING ? 'socks5h://127.0.0.1:' + PROXY_PLAN.port : '';
   if (!CORE_RUNNING) startCore().catch(() => {});
   return PROXY_ADDR;
+}
+
+// ---------- 模块层（guoapp 兼容） ----------
+// 模块放在 data\modules\<id>\{manifest.json,main.js}，每个模块在界面上算一个独立的「源」。
+// 0.3.13 曾把这一层整块删掉；0.3.46 按当时的实现重新装回来，适配现在「按源排列」的界面：
+// 模块不再另开「模块大类」，而是变成一个源按钮，分类/列表/详情/播放全走原来的通道。
+const MOD_DIR = path.join(DATA_DIR, 'modules');
+const MOD_STATE_DIR = path.join(DATA_DIR, 'modstate');
+const { Worker } = require('worker_threads');
+
+function copyDirAll(src, dst) {
+  fs.mkdirSync(dst, { recursive: true });
+  for (const d of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, d.name);
+    const t = path.join(dst, d.name);
+    if (d.isDirectory()) copyDirAll(s, t);
+    else if (d.isFile()) fs.copyFileSync(s, t);
+  }
+}
+
+// 首次启动时模块目录是空的，就从本机已有的 guoapp 里拷一份过来（找不到就当没有模块）
+function bootstrapModules() {
+  try {
+    if (fs.existsSync(MOD_DIR) && fs.readdirSync(MOD_DIR).length > 0) return;
+    let srcCfg = '';
+    try { srcCfg = (JSON.parse(fs.readFileSync(CFG_PATH, 'utf8')).modules || {}).src || ''; } catch (e) { /* 没配 */ }
+    const home = process.env.USERPROFILE || process.env.HOME || '';
+    const cands = [srcCfg];
+    // 桌面上 guoapp 的各个版本：逐个找 userdata\modules
+    try {
+      const desk = path.join(home, 'Desktop');
+      for (const d of fs.readdirSync(desk, { withFileTypes: true })) {
+        if (d.isDirectory() && /^guoapp/i.test(d.name)) cands.push(path.join(desk, d.name, 'userdata', 'modules'));
+      }
+    } catch (e) { /* 没桌面目录就算了 */ }
+    cands.push(path.join(exeDir, 'modules'));
+    for (const c of cands.filter(Boolean)) {
+      if (!fs.existsSync(c)) continue;
+      fs.mkdirSync(MOD_DIR, { recursive: true });
+      let n = 0;
+      for (const d of fs.readdirSync(c, { withFileTypes: true })) {
+        if (!d.isDirectory()) continue;
+        if (!fs.existsSync(path.join(c, d.name, 'manifest.json'))) continue;
+        copyDirAll(path.join(c, d.name), path.join(MOD_DIR, d.name));
+        n += 1;
+      }
+      if (n) { console.log('已从 ' + c + ' 导入 ' + n + ' 个模块'); return; }
+    }
+  } catch (e) { console.log('模块导入失败：' + e.message); }
+}
+
+// 只读 manifest 不执行模块代码，配置阶段用它列模块
+function scanModules() {
+  let dirs = [];
+  try { dirs = fs.readdirSync(MOD_DIR, { withFileTypes: true }); } catch (e) { return []; }
+  const out = [];
+  for (const d of dirs) {
+    if (!d.isDirectory()) continue;
+    const mf = path.join(MOD_DIR, d.name, 'manifest.json');
+    if (!fs.existsSync(mf) || !fs.existsSync(path.join(MOD_DIR, d.name, 'main.js'))) continue;
+    try {
+      const m = JSON.parse(fs.readFileSync(mf, 'utf8'));
+      out.push({ id: m.id || d.name, name: m.name || d.name, adult: m.adult === true, description: m.description || '' });
+    } catch (e) { /* 坏模块跳过 */ }
+  }
+  out.sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+  return out;
+}
+
+// 模块走哪个代理：默认跟随播放器自己的代理（内置内核或手填）。
+// 老配置里那份 modules.proxy（以前单独配的端口）不再认，那个端口早就不存在了；
+// modules.on === false 表示模块强制直连，其余一律跟主代理。
+function moduleProxy() {
+  let off = false;
+  try {
+    const mc = (JSON.parse(fs.readFileSync(CFG_PATH, 'utf8')).modules || {});
+    off = mc.on === false;
+  } catch (e) { off = false; }
+  if (off) return '';
+  return PROXY_ADDR || '';
+}
+
+/**
+ * 模块工作线程池：模块里的请求是同步阻塞的（curl），必须在独立线程里跑，否则界面会卡死。
+ */
+class ModulePool {
+  constructor(size) {
+    this.size = Math.max(1, size | 0);
+    this.workers = [];
+    this.pending = new Map();
+    this.seq = 0;
+    this.rr = 0;
+    this.stopped = false;
+    for (let i = 0; i < this.size; i++) this.spawn(i);
+  }
+  spawn(idx) {
+    let w;
+    const proxy = moduleProxy();
+    // 内置内核还在起：等它拿到端口再开线程，不然墙外模块一上来就全是「连不上」
+    if (!proxy && PROXY_PLAN.on && PROXY_PLAN.mode === 'builtin') {
+      setTimeout(() => { if (!this.stopped && !this.workers[idx]) this.spawn(idx); }, 3000);
+      return;
+    }
+    if (!global.__modProxyLogged) { console.log('[mod] 线程代理 = ' + (proxy || '直连')); global.__modProxyLogged = true; }
+    try {
+      w = new Worker(path.join(__dirname, 'modules', 'worker.js'), {
+        workerData: { modulesDir: MOD_DIR, stateDir: MOD_STATE_DIR, proxy },
+      });
+    } catch (e) { return; }
+    w.on('message', (m) => {
+      const p = this.pending.get(m && m.rid);
+      if (!p) return;
+      this.pending.delete(m.rid);
+      clearTimeout(p.timer);
+      if (m.ok) p.resolve(m.data); else p.reject(new Error(m.error || '模块出错'));
+    });
+    w.on('error', () => { /* 线程内异常由 exit 处理 */ });
+    w.on('exit', () => {
+      this.workers[idx] = null;
+      if (!this.stopped) setTimeout(() => this.spawn(idx), 500);
+    });
+    this.workers[idx] = w;
+  }
+  _send(rid, p) {
+    const live = this.workers.filter(Boolean);
+    if (!live.length) { setTimeout(() => { if (!this.stopped) this._send(rid, p); }, 400); return; }
+    const w = live[this.rr++ % live.length];
+    try { w.postMessage({ rid, op: p.op, args: p.args }); } catch (e) {
+      clearTimeout(p.timer);
+      this.pending.delete(rid);
+      p.reject(e);
+    }
+  }
+  request(op, args, timeoutMs) {
+    const rid = ++this.seq;
+    // 分类/列表给 45 秒，取流给 60 秒；个别模块会一路重试到两分钟，不能让它拖死队列
+    const limit = Math.max(5000, timeoutMs || (op === 'resolve' ? 60000 : 45000));
+    return new Promise((resolve, reject) => {
+      const p = { resolve, reject, op, args, limit, timer: null };
+      p.timer = setTimeout(() => {
+        this.pending.delete(rid);
+        reject(new Error('模块处理超时'));
+      }, limit);
+      this.pending.set(rid, p);
+      this._send(rid, p);
+    });
+  }
+  stop() {
+    this.stopped = true;
+    for (const w of this.workers) { try { if (w) w.terminate(); } catch (e) { /* ignore */ } }
+  }
+  // 代理变了，线程得按新参数重开（proxy 是线程启动时读进去的）。
+  // 手上没回的请求不丢弃，换到新线程上原样重发——启动阶段内核刚就绪就会走到这里，
+  // 要是直接把请求拒掉，界面那批分类会整片报「模块线程出错」。
+  recycle() {
+    const inflight = Array.from(this.pending.entries());
+    for (const [, p] of inflight) clearTimeout(p.timer);
+    this.pending.clear();
+    for (const w of this.workers) {
+      if (!w) continue;
+      try { w.removeAllListeners('exit'); w.removeAllListeners('message'); w.terminate(); } catch (e) { /* ignore */ }
+    }
+    this.workers = [];
+    for (let i = 0; i < this.size; i++) this.spawn(i);
+    for (const [rid, p] of inflight) {
+      p.timer = setTimeout(() => {
+        this.pending.delete(rid);
+        p.reject(new Error('模块处理超时'));
+      }, p.limit);
+      this.pending.set(rid, p);
+      this._send(rid, p);
+    }
+  }
+}
+
+const MOD_POOL = new ModulePool(4);
+const MOD_CHAPTERS = new Map();   // chapterId -> { moduleId, dramaId, chapter }
+
+// 模块详情原始数据 → 渲染层用的条目（分集先挂占位地址 tvb2mod://，播放前再解析）
+function modItem(raw, mid, sourceId) {
+  const drama = (raw && raw.drama) || {};
+  const mf = scanModules().find((x) => x.id === mid);
+  const item = {
+    id: String(drama.sourceId != null ? drama.sourceId : sourceId),
+    name: String(drama.title || drama.name || ''),
+    pic: String(drama.cover || drama.coverUrl || ''),
+    remarks: String(drama.remark || ''),
+    typeName: String(drama.categoryName || drama.channelName || ''),
+    year: String(drama.year || ''),
+    area: String(drama.area || ''),
+    score: '',
+    actor: String(drama.cast || drama.actors || ''),
+    content: String(drama.intro || drama.desc || ''),
+    sources: [],
+  };
+  const dramaId = drama.id || (mid + ':' + sourceId);
+  const chapters = (raw && raw.chapters) || [];
+  const episodes = [];
+  chapters.forEach((ch, i) => {
+    const cid = String(ch.id || (dramaId + ':' + i));
+    MOD_CHAPTERS.set(cid, { moduleId: mid, dramaId, chapter: ch });
+    episodes.push({ name: String(ch.title || ('第 ' + (i + 1) + ' 集')), url: 'tvb2mod://' + encodeURIComponent(cid) });
+  });
+  while (MOD_CHAPTERS.size > 4000) MOD_CHAPTERS.delete(MOD_CHAPTERS.keys().next().value);
+  if (episodes.length) item.sources = [{ flag: (mf && mf.name) || mid, episodes }];
+  return item;
+}
+
+// 把模块包装成源：api 写成 mod:<id>，前端照样按源调用，主进程看到前缀就转给模块
+function installModuleSites(cfg) {
+  if (!cfg || !Array.isArray(cfg.sites)) return cfg;
+  cfg.sites = cfg.sites.filter((s) => s && s.kind !== 'module');
+  for (const m of scanModules()) {
+    cfg.sites.push({
+      key: 'mod:' + m.id,
+      name: m.name,
+      api: 'mod:' + m.id,
+      kind: 'module',
+      moduleId: m.id,
+      enabled: true,
+      searchable: true,
+      // 成人模块挂进「暗格」，屏蔽开着时跟着一起退出，不留后门
+      forceBucket: m.adult === true ? '暗格' : m.name,
+      adult: m.adult === true,
+      moduleDesc: m.description || '',
+    });
+  }
+  return cfg;
 }
 
 // ---------- 内置内核 ----------
@@ -354,6 +584,8 @@ function startCore() {
       throw new Error('内核没起来：端口 ' + port + ' 不通' + (tail ? ('｜' + tail) : ''));
     }
     if (PROXY_PLAN.on && PROXY_PLAN.mode === 'builtin') PROXY_ADDR = 'socks5h://127.0.0.1:' + port;
+    // 内核刚拿到端口：模块线程按这个代理重开一遍（启动时它们多半还在直连）
+    try { MOD_POOL.recycle(); } catch (e) { /* ignore */ }
     tuneCore().catch(() => {});
     coreStarting = null;
     return true;
@@ -752,8 +984,48 @@ ipcMain.handle('cfg:pinHash', async (_e, { pin, salt }) => {
   return crypto.createHash('sha256').update(String(salt) + ':' + String(pin) + ':tvbox2').digest('hex');
 });
 
-ipcMain.handle('cms:cates', async (_e, { api }) => {
+function modFail(e) {
+  return { ok: false, error: String((e && e.message) || e || '模块出错') };
+}
+
+// 源在配置里的 api 写成 mod:<id>，这里统一认出来（前端只传 api 字符串，不必改调用点）
+function moduleIdOf(q) {
+  if (!q) return '';
+  if (q.moduleId) return String(q.moduleId);
+  const api = String(q.api || '');
+  return api.startsWith('mod:') ? api.slice(4) : '';
+}
+
+ipcMain.handle('mod:list', async () => {
+  try { return { ok: true, list: scanModules() }; } catch (e) { return modFail(e); }
+});
+
+ipcMain.handle('mod:resolve', async (_e, { chapterId }) => {
+  try {
+    const hit = MOD_CHAPTERS.get(String(chapterId || ''));
+    if (!hit) return { ok: false, error: '章节信息已失效，请重新进入详情页' };
+    const r = await MOD_POOL.request('resolve', { moduleId: hit.moduleId, dramaId: hit.dramaId, chapter: hit.chapter });
+    return { ok: true, url: r.url, referer: r.referer };
+  } catch (e) { return modFail(e); }
+});
+
+// 模块代理：默认跟随播放器的代理，这里只做「看当前生效值」，不做单独一套设置
+ipcMain.handle('mod:proxy:get', async () => {
+  const active = moduleProxy();
+  return { ok: true, on: !!active, proxy: active, count: scanModules().length, follow: true };
+});
+
+ipcMain.handle('cms:cates', async (_e, req) => {
+  const q = req || {};
   const t0 = Date.now();
+  const mid = moduleIdOf(q);
+  if (mid) {
+    try {
+      const classes = await MOD_POOL.request('cates', { moduleId: mid }, 90000);
+      return { ok: true, classes, total: 0, ms: Date.now() - t0 };
+    } catch (e) { return Object.assign(modFail(e), { ms: Date.now() - t0 }); }
+  }
+  const api = q.api;
   try {
     const res = await cmdRetry(api, { ac: 'list' });
     const j = toJson(res);
@@ -765,8 +1037,17 @@ ipcMain.handle('cms:cates', async (_e, { api }) => {
   }
 });
 
-ipcMain.handle('cms:page', async (_e, { api, typeId, page, wd }) => {
+ipcMain.handle('cms:page', async (_e, req) => {
+  const q = req || {};
   const t0 = Date.now();
+  const mid = moduleIdOf(q);
+  if (mid) {
+    try {
+      const r = await MOD_POOL.request('page', { moduleId: mid, opts: q }, 60000);
+      return Object.assign({ ms: Date.now() - t0, ok: true }, r);
+    } catch (e) { return Object.assign(modFail(e), { ms: Date.now() - t0 }); }
+  }
+  const { api, typeId, page, wd } = q;
   try {
     const params = { ac: 'detail', pg: String(page || 1) };
     if (typeId) params.t = String(typeId);
@@ -816,6 +1097,8 @@ ipcMain.handle('net:proxySet', async (_e, { on, mode, addr, port, sub }) => {
     } else {
       reloadProxy();
     }
+    // 代理变了，模块线程要按新代理重开
+    try { MOD_POOL.recycle(); } catch (e) { /* ignore */ }
     return { ok: true, active: PROXY_ADDR, core: CORE_RUNNING };
   } catch (e) {
     return { ok: false, error: e.message };
@@ -829,11 +1112,17 @@ ipcMain.handle('net:coreRestart', async () => {
     stopCore();
     await startCore();
     PROXY_ADDR = 'socks5h://127.0.0.1:' + PROXY_PLAN.port;
+    try { MOD_POOL.recycle(); } catch (e) { /* ignore */ }
     return { ok: true, core: CORE_RUNNING, active: PROXY_ADDR };
   } catch (e) { return { ok: false, error: e.message }; }
 });
 
-ipcMain.handle('net:coreStop', () => { stopCore(); PROXY_ADDR = ''; return { ok: true }; });
+ipcMain.handle('net:coreStop', () => {
+  stopCore();
+  PROXY_ADDR = '';
+  try { MOD_POOL.recycle(); } catch (e) { /* ignore */ }
+  return { ok: true };
+});
 
 // 内核到底起没起来、为什么没起来：设置页要能看见，否则只会看到「全站没响应」
 ipcMain.handle('net:coreStatus', () => ({
@@ -895,7 +1184,8 @@ async function runCheck(keys) {
   pushCheck({ type: 'start' });
   try {
     const cfg = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
-    let sites = (cfg.sites || []).filter((s) => s && s.api && s.enabled !== false);
+    // 模块源不是采集接口，用 HTTP 巡检必然判失败，别让它们被当成死源删掉
+    let sites = (cfg.sites || []).filter((s) => s && s.api && s.enabled !== false && s.kind !== 'module');
     if (Array.isArray(keys) && keys.length) sites = sites.filter((s) => keys.indexOf(s.key) >= 0);
     const out = [];
     let idx = 0;
@@ -920,7 +1210,7 @@ async function runCheck(keys) {
     const dropped = [];
     const dropOn = ((cfg.ui && cfg.ui.autoDrop) || {}).on !== false;
     if (dropOn) {
-      for (const s of pickDeadSites(health, cfg.sites || [])) {
+      for (const s of pickDeadSites(health, (cfg.sites || []).filter((x) => x && x.kind !== 'module'))) {
         const i = (cfg.sites || []).findIndex((x) => x && x.key === s.key);
         if (i < 0) continue;
         cfg.sites.splice(i, 1);
@@ -1248,7 +1538,16 @@ ipcMain.handle('net:proxyTest', async (_e, { addr }) => {
   return { ok: good, results: out, proxy };
 });
 
-ipcMain.handle('cms:detail', async (_e, { api, id }) => {
+ipcMain.handle('cms:detail', async (_e, req) => {
+  const q = req || {};
+  const mid = moduleIdOf(q);
+  if (mid) {
+    try {
+      const raw = await MOD_POOL.request('detailRaw', { moduleId: mid, sourceId: q.id }, 60000);
+      return { ok: true, item: modItem(raw, mid, q.id) };
+    } catch (e) { return modFail(e); }
+  }
+  const { api, id } = q;
   try {
     const hit = DETAIL_CACHE.get(api + '|' + String(id));
     if (hit && hit.sources && hit.sources.length) return { ok: true, item: hit, cached: true };
@@ -1887,6 +2186,8 @@ function shrinkOldCache(limit) {
 }
 
 app.whenReady().then(() => {
+  // 模块在窗口起来之前先就位：目录空就尝试从本机 guoapp 拷一份，然后再建主窗口
+  try { bootstrapModules(); } catch (e) { console.log('bootstrapModules: ' + e.message); }
   // 手上有历史包袱（实测 587MB），启动后先悄悄瘦一次；延迟到界面跑起来再干
   setTimeout(() => {
     try { prunePicCache(true); } catch (e) { /* ignore */ }
@@ -1964,6 +2265,7 @@ app.whenReady().then(() => {
 app.on('will-quit', () => { stopCore(); });
 
 app.on('window-all-closed', () => {
+  try { MOD_POOL.stop(); } catch (e) { /* ignore */ }
   if (process.platform !== 'darwin') app.quit();
 });
 

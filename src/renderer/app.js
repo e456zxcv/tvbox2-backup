@@ -20,6 +20,9 @@ function toast(msg, ms = 2200) {
 }
 function setStatus(s) { $('#status').textContent = s; }
 
+// 模块给的分集是占位地址（tvb2mod://章节id），播放前回主进程让模块现算一次真链
+const MOD_SCHEME = 'tvb2mod://';
+
 /* ---------------- 分类规则 ---------------- */
 const SKIP = /(解说|演员|明星|资讯|新闻|预告|花絮|福利|片花|榜单|未分类|专题)/;
 const BUCKETS = [
@@ -292,9 +295,23 @@ async function refreshCates(silent = true) {
   const sites = enabledSites();
   // 分类同步也照健康记录走：快的先发，刚判死的直接跳过（下次启动才再试）
   const ordered = orderByHealth(sites);
-  const skipped = ordered.filter((s) => healthSkip(s.key));
+  const skipped = ordered.filter((s) => s.kind !== 'module' && healthSkip(s.key));
   for (const s of skipped) S.catesOk[s.key] = S.catesOk[s.key] || { ok: false, error: '上次连不上，暂时跳过' };
-  const use = ordered.filter((s) => skipped.indexOf(s) < 0);
+  const use = ordered.filter((s) => skipped.indexOf(s) < 0 && s.kind !== 'module');
+  // 模块源单独走：要先起线程、再跑模块自己的页面解析，几十秒都正常。
+  // 不放进这一轮的限时同步里，免得它把「分类就绪」和首页一起拖住；先在后台慢慢拉，回来了统一重画一次。
+  const mods = ordered.filter((s) => s.kind === 'module');
+  if (mods.length) {
+    Promise.all(mods.map(async (s) => {
+      try {
+        const r = await api.cates(s.api);
+        if (r && r.ok) S.catesOk[s.key] = r;
+      } catch (e) { /* 模块这次没回就等下次点进去再拉 */ }
+    })).then(() => {
+      S.cats = buildCats();
+      try { buildNav(S.navAct); } catch (e) { /* ignore */ }
+    });
+  }
   setStatus('正在同步 ' + use.length + ' 个站点的分类…');
   await Promise.all(use.map(async (s) => {
     const t0 = performance.now();
@@ -316,7 +333,8 @@ async function refreshCates(silent = true) {
   // 分类是异步到手的：启动时先画了一遍侧栏，那会儿 @src: 的站点表还是空的，
   // 「源」点开就是一片空白。这里同步完必须重画一次，不然得手动刷新才看得见。
   try { buildNav(S.navAct); } catch (e) { /* ignore */ }
-  const bad = Object.entries(S.catesOk).filter(([, v]) => !v.ok);
+  // 模块源慢是常态，不算「站点坏了」，别混进这行不可用名单里
+  const bad = Object.entries(S.catesOk).filter(([k, v]) => !v.ok && ((siteByKey(k) || {}).kind !== 'module'));
   setStatus('分类就绪：' + (use.length - use.filter((s) => !(S.catesOk[s.key] || {}).ok).length) + ' 个站点'
     + (bad.length ? ('，' + bad.length + ' 个暂不可用：' + bad.map(([k]) => (siteByKey(k) || {}).name || k).join('、')) : ''));
   if (!silent) renderHome();
@@ -2555,16 +2573,33 @@ async function openDetail(site, it, opt) {
   const playUrl = (url, ep, idx, lineIdx, resumeT) => {
     if (idx != null) curEpIdx = idx;
     if (lineIdx != null) curLine = lineIdx;
+    const info = {
+      key: pkey, epIdx: idx, epName: (ep && ep.name) || '', name: d.name || '',
+      lineIdx: lineIdx || 0, resumeT: resumeT || 0, pic: d.pic || '',
+    };
+    // 模块的占位地址：真链要回主进程算，算出来再交给播放器
+    if (url && String(url).startsWith(MOD_SCHEME)) {
+      const cid = decodeURIComponent(String(url).slice(MOD_SCHEME.length));
+      setStatus('正在解析这一集的地址…');
+      return api.modResolve(cid).then((r) => {
+        if (!r || !r.ok) {
+          setStatus('解析失败：' + ((r && r.error) || '未知原因'));
+          toast('这一集没解析出来：' + ((r && r.error) || '未知原因'), 5000);
+          return;
+        }
+        return startPlay(video, r.url, info);
+      }).catch((e) => {
+        setStatus('解析失败');
+        toast('这一集没解析出来：' + ((e && e.message) || e), 5000);
+      });
+    }
     // 有的站给的是它自己的网页播放页，直接丢给 video 只会“连不上”，先拦下来把话说清楚
     if (url && !/\.(m3u8|mp4|flv|webm|mkv)(\?|$)/i.test(url)) {
       setStatus('这条线路给的是网页播放地址，程序解不出来，换个线路试试');
       toast('「' + site.name + ' · ' + ((d.sources[lineIdx || 0] || {}).flag || '线路') + '」给的是网页地址，不是视频直链。点下面的「全部线路」换一条', 5000);
       return;
     }
-    return startPlay(video, url, {
-      key: pkey, epIdx: idx, epName: (ep && ep.name) || '', name: d.name || '',
-      lineIdx: lineIdx || 0, resumeT: resumeT || 0, pic: d.pic || '',
-    });
+    return startPlay(video, url, info);
   };
 
   // 有断点就默认续播（切到上次的线路和那一集）
@@ -2589,7 +2624,7 @@ async function openDetail(site, it, opt) {
     const tab = el('div', 'chip' + (si === startLine ? ' active' : ''), src.flag);
     // 一眼标出“这站只给网页地址”，省得点了才发现播不了
     const firstEp = ((src.episodes || [])[0] || {}).url || '';
-    if (firstEp && !/\.(m3u8|mp4|flv|webm|mkv)(\?|$)/i.test(firstEp)) {
+    if (firstEp && !String(firstEp).startsWith(MOD_SCHEME) && !/\.(m3u8|mp4|flv|webm|mkv)(\?|$)/i.test(firstEp)) {
       const w = el('span', 'bps slow', '网页地址');
       w.title = '这个站给的是它自己的播放页，不是视频直链，本程序解不出来';
       tab.append(w);

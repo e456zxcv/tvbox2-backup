@@ -9,6 +9,10 @@ contextBridge.exposeInMainWorld('api', {
   cates: (api) => ipcRenderer.invoke('cms:cates', { api }),
   page: (p) => ipcRenderer.invoke('cms:page', p),
   detail: (api, id) => ipcRenderer.invoke('cms:detail', { api, id }),
+  // 模块（guoapp 兼容层）：分集占位地址 tvb2mod:// 要回主进程换真链
+  modList: () => ipcRenderer.invoke('mod:list'),
+  modResolve: (chapterId) => ipcRenderer.invoke('mod:resolve', { chapterId }),
+  modProxyGet: () => ipcRenderer.invoke('mod:proxy:get'),
   speedTest: (entries) => ipcRenderer.invoke('speed:test', { entries }),
   info: () => ipcRenderer.invoke('app:info'),
   picGet: (url) => ipcRenderer.invoke('pic:get', url),
