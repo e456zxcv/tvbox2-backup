@@ -1852,11 +1852,18 @@ function listTargets(bucket, sub) {
     return out;
   }
   const subsToUse = sub === '全部' ? [...b.subs.keys()] : [sub];
+  const modDone = new Set();
   for (const sn of subsToUse) {
     const m = b.subs.get(sn) || new Map();
     for (const [siteKey, typeIds] of m) {
       const site = siteByKey(siteKey);
       if (!site || !site.enabled) continue;
+      // 模块源在「全部」下不带分类直接取一次：它自己就有推荐流，
+      // 按几十个标签逐个拉（笔盒 36 个）会慢到看起来像打不开
+      if (site.kind === 'module' && sub === '全部') {
+        if (!modDone.has(siteKey)) { modDone.add(siteKey); out.push({ site, typeId: '' }); }
+        continue;
+      }
       for (const tid of typeIds) out.push({ site, typeId: tid });
     }
   }
