@@ -36,7 +36,9 @@ const DEFAULT_CFG = {
 function loadCfg() {
   try {
     const raw = fs.readFileSync(CFG_PATH, 'utf8');
-    const cfg = JSON.parse(raw);
+    // 必须是 let：下面要把模块源合并进 cfg，const 会直接抛「Assignment to constant variable」，
+    // 整份用户配置就被 catch 吞掉、退回默认站点了（表现是源少了几个、设置全不生效）
+    let cfg = JSON.parse(raw);
     if (!Array.isArray(cfg.sites) || !cfg.sites.length) cfg.sites = DEFAULT_SITES.slice();
     // 老配置自动补齐新内置站点（已存在的 key 不动，保留用户的启用/停用选择）；
     // 但用户删过的源（removedSites 里记着）绝不再补回来，删了就是删了。
@@ -83,6 +85,12 @@ function loadCfg() {
     cfg = installModuleSites(Object.assign({}, DEFAULT_CFG, cfg));
     return cfg;
   } catch (e) {
+    // 读配置失败绝不能静默退回默认配置——那样用户所有站点、主题、代理设置都会凭空消失，
+    // 界面上看起来就是「源少了几个」。这里把原因落盘，同时继续用默认值保证能启动。
+    try {
+      fs.writeFileSync(path.join(DATA_DIR, 'loadcfg-err.txt'),
+        new Date().toISOString() + '\n' + CFG_PATH + '\n' + (e && e.stack ? e.stack : String(e)) + '\n', 'utf8');
+    } catch (e2) { /* ignore */ }
     return installModuleSites(JSON.parse(JSON.stringify(DEFAULT_CFG)));
   }
 }

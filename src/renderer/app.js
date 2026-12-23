@@ -334,16 +334,27 @@ async function refreshCates(silent = true) {
   // 「源」点开就是一片空白。这里同步完必须重画一次，不然得手动刷新才看得见。
   try { buildNav(S.navAct); } catch (e) { /* ignore */ }
   // 模块源慢是常态，不算「站点坏了」，别混进这行不可用名单里
-  const bad = Object.entries(S.catesOk).filter(([k, v]) => !v.ok && ((siteByKey(k) || {}).kind !== 'module'));
-  setStatus('分类就绪：' + (use.length - use.filter((s) => !(S.catesOk[s.key] || {}).ok).length) + ' 个站点'
-    + (bad.length ? ('，' + bad.length + ' 个暂不可用：' + bad.map(([k]) => (siteByKey(k) || {}).name || k).join('、')) : ''));
+  const badN = refreshStatusLine();
   if (!silent) renderHome();
   // 刚开机那会儿内核、DNS 都还没醒，头一轮常有一批站超时；过十几秒再补一轮，
   // 不然「源」里就一直是空的，非得手动刷新才出来。
-  if (bad.length && !refreshCates._retry) {
+  if (badN && !refreshCates._retry) {
     refreshCates._retry = true;
     setTimeout(() => { refreshCates(true).catch(() => {}); }, 12000);
   }
+}
+
+/* 状态栏那一行「N 个站点 / M 个暂不可用」按当前 catesOk 现算。
+   之前只在整轮同步结束时写一次，用户点开某个源、就地拉到分类后这一行还挂着旧数字，
+   看着像「这个源坏了」，所以点源成功时也要回来刷新。返回暂不可用个数。
+   模块源慢是常态，不算坏站。 */
+function refreshStatusLine() {
+  const use = enabledSites().filter((s) => s.kind !== 'module');
+  const okN = use.filter((s) => (S.catesOk[s.key] || {}).ok).length;
+  const bad = Object.entries(S.catesOk).filter(([k, v]) => !v.ok && ((siteByKey(k) || {}).kind !== 'module'));
+  setStatus('分类就绪：' + okN + ' 个站点'
+    + (bad.length ? ('，' + bad.length + ' 个暂不可用：' + bad.map(([k]) => (siteByKey(k) || {}).name || k).join('、')) : ''));
+  return bad.length;
 }
 
 function buildCats() {
@@ -537,7 +548,7 @@ function buildNav(active) {
           let r = null;
           try { r = await api.cates(s.api); } catch (e) { r = { ok: false, error: e.message }; }
           it.classList.remove('busy');
-          if (r && r.ok) { S.catesOk[s.key] = r; S.cats = buildCats(); }
+          if (r && r.ok) { S.catesOk[s.key] = r; S.cats = buildCats(); refreshStatusLine(); }
           else { toast('这个源分类没拉到：' + ((r && r.error) || '超时'), 4000); return; }
         }
         renderBucket(SRC_PREFIX + s.key, '全部');
