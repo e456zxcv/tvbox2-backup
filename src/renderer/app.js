@@ -2305,31 +2305,55 @@ async function loadSearchMore() {
   }
   Q.more.append(spinner(), document.createTextNode(' 搜索第 ' + Q.page + ' 页…'));
 
-  const res = await Promise.all(sites.map(async (s) => ({ s, r: await api.page({ api: s.api, wd: Q.kw, page: Q.page }) })));
+  // 边回边显示：谁先回来谁先上屏，不再等最慢的那个站把整页拖死。
+  // 以前是 Promise.all 攒齐 30 多个站再一起渲染，一个装死的站就能让搜索框干转二十秒。
+  const res = [];
+  let pending = sites.length;
   let added = 0;
-  for (const { s, r } of res) {
-    if (!r.ok) {
-      // 站点明确回了「暂不支持搜索」这类文字，直接踢出本次搜索
-      if (/不支持|无法搜索|not support/i.test(String(r.error || ''))) Q.dead.add(s.key);
-      continue;
-    }
-    const items = r.items || [];
-    if (Q.page === 1 && items.length) {
+  const nk = normKw(Q.kw);
+  // 单站想多久由主进程管（搜索 8 秒），但模块源还要在 4 线程池里排队，排队时间不算在内，
+  // 所以这里再加一层总闸：9 秒还没回就当它没有，别让一个站把「还有 N 个站在回」吊到二十几秒。
+  const CUT = 9000;
+  await Promise.all(sites.map(async (s) => {
+    let r = null;
+    try {
+      r = await Promise.race([
+        api.page({ api: s.api, wd: Q.kw, page: Q.page }),
+        new Promise((res2) => setTimeout(() => res2({ ok: false, error: '超时' }), CUT)),
+      ]);
+    } catch (e) { r = { ok: false, error: (e && e.message) || '请求出错' }; }
+    if (S.search !== Q) return;
+    res.push({ s, r: r || { ok: false } });
+    pending -= 1;
+    if (r && r.ok) {
+      const items = r.items || [];
       const okCount = items.filter((it) => relevanceHit(Q.kw, it)).length;
-      if (!okCount) { Q.dead.add(s.key); continue; }   // 整页都不相干，判定该站无视关键词
+      if (Q.page === 1 && items.length && !okCount) {
+        Q.dead.add(s.key);   // 整页都不相干，判定该站无视关键词
+      } else {
+        for (const it of items) {
+          if (adultBlocked(it)) continue;
+          if (!relevanceHit(Q.kw, it)) continue;
+          const key = it.name + '|' + (it.id || '');
+          if (Q.seen.has(key)) continue;
+          Q.seen.add(key);
+          const actHit = it.actor && normKw(it.actor).includes(nk);
+          Q.grid.append(movieCard(it, s, () => openDetail(s, it), actHit ? '主演命中' : null));
+          added += 1;
+        }
+      }
+    } else if (/不支持|无法搜索|not support/i.test(String((r && r.error) || ''))) {
+      Q.dead.add(s.key);
     }
-    for (const it of items) {
-      if (adultBlocked(it)) continue;
-      if (!relevanceHit(Q.kw, it)) continue;
-      const key = it.name + '|' + (it.id || '');
-      if (Q.seen.has(key)) continue;
-      Q.seen.add(key);
-      const nk = normKw(Q.kw);
-      const actHit = it.actor && normKw(it.actor).includes(nk);
-      Q.grid.append(movieCard(it, s, () => openDetail(s, it), actHit ? '主演命中' : null));
-      added += 1;
+    Q.more.textContent = '';
+    if (pending > 0) {
+      Q.more.append(spinner(), document.createTextNode(' 已显示 ' + Q.grid.children.length + ' 条 · 还有 ' + pending + ' 个站在回'));
     }
-  }
+    setStatus('搜索「' + Q.kw + '」 · 已显示 ' + Q.grid.children.length + ' 条 · 还有 ' + pending + ' 个站在回');
+  }));
+  if (S.search !== Q) { Q.loading = false; return; }
+
+
   const anyMore = res.some(({ s, r }) => r.ok && !Q.dead.has(s.key) && (r.page || 1) < (r.pagecount || 1));
   Q.more.textContent = '';
   if (!added && !anyMore) {

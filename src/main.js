@@ -850,6 +850,9 @@ async function cmd(api, params, timeout) {
 // 有的源站单页要十几秒（数据库慢、分类大），12 秒一超时就当「没内容」，看着像坏站。
 // 所以列表/分类/详情统一给 20 秒，超时或连接错误再补一次。
 const SLOW_TIMEOUT = 20000;
+// 搜索是「一次撒出去几十个站」，不能按单站 20 秒算：一个站装死，整屏结果就得干等它 20 秒。
+// 搜索请求单独给 8 秒、不重试——搜不到就跳过，比让用户盯着转圈强。
+const SEARCH_TIMEOUT = 8000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function cmdRetry(api, params, timeout = SLOW_TIMEOUT, tries = 2) {
   let last;
@@ -1053,7 +1056,8 @@ ipcMain.handle('cms:page', async (_e, req) => {
   const mid = moduleIdOf(q);
   if (mid) {
     try {
-      const r = await MOD_POOL.request('page', { moduleId: mid, opts: q }, 60000);
+      // 搜索时也给模块源 8 秒：模块搜一轮本来就慢，再等它 60 秒会一直挂着「还有 1 个站在回」
+      const r = await MOD_POOL.request('page', { moduleId: mid, opts: q }, q.wd ? 8000 : 60000);
       return Object.assign({ ms: Date.now() - t0, ok: true }, r);
     } catch (e) { return Object.assign(modFail(e), { ms: Date.now() - t0 }); }
   }
@@ -1062,7 +1066,7 @@ ipcMain.handle('cms:page', async (_e, req) => {
     const params = { ac: 'detail', pg: String(page || 1) };
     if (typeId) params.t = String(typeId);
     if (wd) params.wd = String(wd);
-    const res = await cmdRetry(api, params);
+    const res = await cmdRetry(api, params, wd ? SEARCH_TIMEOUT : SLOW_TIMEOUT, wd ? 1 : 2);
     const j = toJson(res);
     if (!j.ok) return { ok: false, error: j.error, preview: j.preview, ms: Date.now() - t0 };
     const list = Array.isArray(j.data.list) ? j.data.list.map((raw) => pageItem(api, raw)).filter(Boolean) : [];
