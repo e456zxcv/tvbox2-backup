@@ -1,0 +1,2 @@
+linkedom: ERR_REQUIRE_ESM require() of ES Module G:\0\TVBox2-dev\node_modules\css-select\dist\index.js from G:\0\TVBox2-dev\node_modules\linkedom\cjs\shared\matches.js not supported.
+vendor: ERR_REQUIRE_ESM require() of ES Module G:\0\TVBox2-dev\node_modules\css-select\dist\index.js from G:\0\TVBox2-dev\src\vendor\linkedom\cjs\shared\matches.js not supported.

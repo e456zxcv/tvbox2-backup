@@ -1933,6 +1933,14 @@ ipcMain.handle('snap:restore', (_e, req) => {
 ipcMain.handle('snap:open', () => {
   try { require('electron').shell.openPath(SNAP_DIR); return { ok: true, dir: SNAP_DIR }; } catch (e) { return { ok: false, error: e.message }; }
 });
+// 设置页底部那行「配置目录 / 版本」：preload 一直有 app:info，但主进程这边从来没注册过，
+// 于是这一行一直是空的（unhandled）。顺手补上。
+ipcMain.handle('app:info', () => {
+  let ver = '';
+  try { ver = readBuild().version || ''; } catch (e) { /* ignore */ }
+  if (!ver) { try { ver = require(path.join(__dirname, '..', 'package.json')).version || ''; } catch (e) { /* ignore */ } }
+  return { version: ver, dataDir: DATA_DIR, exeDir };
+});
 
 // ---------- 在线更新（GitHub 同步） ----------
 const BUILD_FILE = path.join(DATA_DIR, 'build.json');
