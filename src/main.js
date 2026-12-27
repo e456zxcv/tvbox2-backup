@@ -7,6 +7,12 @@ const zlib = require('zlib');
 const { URL, resolve: resolveUrl } = require('url');
 const { execFile, spawn } = require('child_process');
 
+// 全程序共用长连接：Node 默认每个请求都新建 TCP（https 还要再握手一次 TLS），
+// 同一个图床一屏几十张图就是几十次握手，白等好几秒。这里按 http/https 各开一个池子复用。
+const KEEP_HTTP = new http.Agent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 30000 });
+const KEEP_HTTPS = new https.Agent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 30000 });
+const agentFor = (protocol) => (protocol === 'http:' ? KEEP_HTTP : KEEP_HTTPS);
+
 // ---------- 便携化：数据目录放在 exe 同级 data 下 ----------
 const exeDir = path.dirname(app.getPath('exe'));
 const DATA_DIR = path.join(exeDir, 'data');
@@ -740,6 +746,7 @@ function directGet(rawUrl, timeout = 12000) {
       },
       timeout,
       rejectUnauthorized: false,
+      agent: agentFor(u.protocol),
     };
     const req = mod.request(opts, (res) => {
       let stream = res;
@@ -2089,6 +2096,7 @@ function picFetch(u, redirects) {
       // 部分图床（比如 mtzy2）单张要 5 秒以上，7 秒死线会把它整排判死、卡片只能显示占位块。
       // 放宽到 12 秒；真挂住的连接还有渲染层 20 秒的兜底，不会无限等。
       timeout: 12000,
+      agent: agentFor(new URL(u).protocol),
     };
     const ref = picReferer(u);
     if (ref) opts.headers.Referer = ref;

@@ -2655,6 +2655,25 @@ async function openDetail(site, it, opt) {
     epWrap.append(el('div', 'empty', '这个条目没有可播放的地址'));
     return;
   }
+
+  // 播放预热：详情页一出来就把各线路的域先做 DNS + TLS 预连接。
+  // 实测同一个 CDN 冷连接要 0.2 秒建连、TLS 握手 0.4~1.5 秒，而 manifest 本身只有 119 字节。
+  // 点「线路」那一刻 hls.js 再去握手，这几秒就白等了；提前把管子接好，点下去只剩取数据。
+  const warmed = new Set();
+  for (const s of d.sources.slice(0, 6)) {
+    const u0 = (((s.episodes || [])[0] || {}).url) || '';
+    if (!u0 || String(u0).startsWith(MOD_SCHEME)) continue;
+    let o = '';
+    try { o = new URL(u0).origin; } catch (e) { continue; }
+    if (!o || warmed.has(o)) continue;
+    warmed.add(o);
+    const lk = document.createElement('link');
+    lk.rel = 'preconnect';
+    lk.href = o;
+    lk.crossOrigin = 'anonymous';
+    document.head.append(lk);
+    setTimeout(() => { try { lk.remove(); } catch (e) {} }, 60000);
+  }
   let curEpIdx = 0;
   let curLine = 0;
   const playUrl = (url, ep, idx, lineIdx, resumeT) => {
@@ -3022,6 +3041,7 @@ function startPlay(video, url, info) {
   video.pause();
   video.removeAttribute('src');
   video.load();
+  video.preload = 'auto';
   setStatus('播放：' + url.slice(0, 90));
 
   S.cur = info;
@@ -3055,14 +3075,20 @@ function startPlay(video, url, info) {
       backBufferLength: 30,
       maxStarvationDelay: 2,
       maxLoadingDelay: 2,
-      manifestLoadingTimeOut: 20000,
-      manifestLoadingMaxRetry: 8,
-      levelLoadingMaxRetry: 8,
-      fragLoadingTimeOut: 16000,
-      fragLoadingMaxRetry: 6,
-      fragLoadingRetryDelay: 600,
+      // 起播优先：先上最低码率把画面顶出来，再交给 ABR 自动升清晰度。
+      // 以前交给 ABR 自己挑，首片常常直接挑一个高码率分片，光等第一片就要三四秒。
+      startLevel: 0,
+      capLevelToPlayerSize: true,
+      // 坏线路要快认错：以前 manifest 20 秒、分片 16 秒、还各重试 8 次，一条死链能耗掉一分多钟。
+      manifestLoadingTimeOut: 8000,
+      manifestLoadingMaxRetry: 2,
+      levelLoadingTimeOut: 8000,
+      levelLoadingMaxRetry: 3,
+      fragLoadingTimeOut: 8000,
+      fragLoadingMaxRetry: 3,
+      fragLoadingRetryDelay: 400,
       enableWorker: true,
-      abrEwmaDefaultEstimate: 800000,
+      abrEwmaDefaultEstimate: 1200000,
     });
     hls.loadSource(url);
     hls.attachMedia(video);
