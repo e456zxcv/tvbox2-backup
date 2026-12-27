@@ -3584,6 +3584,58 @@ async function renderSettings(fromNav) {
     view.append(btns);
   }
 
+  // ---- 配置快照：换硬盘也不至于把站点、线路、订阅全丢了 ----
+  view.append(el('div', 'section-title', '配置快照（防硬盘坏）'));
+  view.append(el('div', 'loading', '每份快照只收「重建不出来」的东西：站点接口表、代理订阅、模块状态、本机预置站点。封面缓存、演员索引这些能重新生成的都不收，所以一份很小。每天第一次开机自动留一份；本机留最近 12 份，同时往另一块盘镜像最近 6 份——硬盘真挂了，本体那份也没了，得靠那边的。'));
+  const snapBox2 = el('div', 'gh-box');
+  const snapState = el('div', 'loading', '正在读取…');
+  const snapRows = el('div');
+  snapRows.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:10px';
+  const snapBtns = el('div');
+  snapBtns.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;margin-top:10px';
+  const snapMakeBtn = el('button', 'btn primary', '立即生成快照');
+  const snapOpenBtn = el('button', 'btn ghost', '打开快照文件夹');
+  snapBtns.append(snapMakeBtn, snapOpenBtn);
+  snapBox2.append(snapState, snapBtns, snapRows);
+  view.append(snapBox2);
+
+  const fmtBytes = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB');
+  const loadSnaps = async () => {
+    const r = await api.snapList();
+    if (!r || !r.ok) { snapState.textContent = '快照目录读取失败'; return; }
+    snapState.textContent = '快照位置：' + r.dir + (r.mirror ? '　镜像：' + r.mirror : '　（没找到第二块盘，只存本机）');
+    snapRows.textContent = '';
+    if (!r.items.length) { snapRows.append(el('div', 'empty', '还没有快照，点上面的「立即生成快照」')); return; }
+    r.items.slice(0, 12).forEach((s) => {
+      const row = el('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,.05)';
+      row.append(el('span', null, s.at + '　v' + (s.version || '?') + '　' + s.files + ' 个文件　' + fmtBytes(s.bytes)));
+      const rb = el('button', 'btn ghost', '恢复这份');
+      rb.style.marginLeft = 'auto';
+      rb.onclick = async () => {
+        if (!confirm('用这份快照覆盖现在的站点、线路、订阅设置？恢复前会先自动存一份当前状态。')) return;
+        rb.disabled = true; rb.textContent = '恢复中…';
+        const rr = await api.snapRestore(s.id);
+        rb.disabled = false; rb.textContent = '恢复这份';
+        if (!rr || !rr.ok) { toast('恢复失败：' + ((rr && rr.error) || '未知原因')); return; }
+        toast('已恢复 ' + rr.files + ' 个文件，重启后生效', 5000);
+        loadSnaps();
+      };
+      row.append(rb);
+      snapRows.append(row);
+    });
+  };
+  loadSnaps();
+  snapMakeBtn.onclick = async () => {
+    snapMakeBtn.disabled = true; snapMakeBtn.textContent = '正在生成…';
+    const r = await api.snapMake();
+    snapMakeBtn.disabled = false; snapMakeBtn.textContent = '立即生成快照';
+    if (!r || !r.ok) { toast('快照失败：' + ((r && r.error) || '未知原因')); return; }
+    toast('已生成快照（' + r.files + ' 个文件）' + (r.mirror ? '，并镜像到 ' + r.mirror : ''), 5000);
+    loadSnaps();
+  };
+  snapOpenBtn.onclick = () => { api.snapOpen(); };
+
   view.append(el('div', 'section-title', '在线更新（GitHub 同步）'));
   view.append(el('div', 'loading', '程序代码、分类逻辑、播放源列表都在 GitHub 仓库里。这里直接用 HTTP 下载源码包覆盖，不装 Git、不装任何别的软件。data 目录（配置、收藏、播放进度、演员索引）不动。仓库是公开的，不需要填令牌，直接点“检查更新”。'));
   const ghBox = el('div', 'gh-box');

@@ -1788,6 +1788,152 @@ ipcMain.handle('actor:search', async (_e, { kw, limit }) => aidxSearch(kw, limit
 ipcMain.handle('actor:build', async (e, opts) => aidxBuild(e.sender, opts || {}));
 ipcMain.handle('actor:stop', async () => { if (AIDX_JOB) { AIDX_JOB.stop = true; return { ok: true, stopping: true }; } return { ok: true, stopping: false }; });
 
+// ---------- 配置快照（防硬盘挂了丢站点、丢线路） ----------
+// 只备「重建不出来」的东西：站点接口表、代理订阅、模块状态、本机预置站点。
+// 封面缓存、演员索引、GeoIP 数据都能重新生成，不往里塞，否则一份就几十 MB。
+const SNAP_DIR = path.join(DATA_DIR, 'snapshots');
+const SNAP_FILES = ['config.json', 'site-health.json', 'site-check.json', 'crawl-seeds.json',
+  'crawl-found.json', 'crawl-state.json', 'build.json'];
+const SNAP_DIRS = ['modstate', 'modules'];
+const SNAP_CORE_FILES = ['config.yaml', 'sub.yaml'];
+const SNAP_EXTRA = [path.join(__dirname, 'sites.local.json')];
+const SNAP_KEEP_LOCAL = 12;
+const SNAP_KEEP_MIRROR = 6;
+
+function snapStamp(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+}
+function snapCopyFile(a, b) {
+  try { fs.mkdirSync(path.dirname(b), { recursive: true }); fs.copyFileSync(a, b); return true; } catch (e) { return false; }
+}
+function snapCopyDir(src, dst) {
+  let n = 0;
+  try {
+    fs.mkdirSync(dst, { recursive: true });
+    for (const e of fs.readdirSync(src, { withFileTypes: true })) {
+      const s = path.join(src, e.name), d = path.join(dst, e.name);
+      if (e.isDirectory()) n += snapCopyDir(s, d);
+      else if (snapCopyFile(s, d)) n += 1;
+    }
+  } catch (err) { /* 单个文件被占用就跳过，别整份快照失败 */ }
+  return n;
+}
+// 镜像要落到「另一块盘」才有意义：本体在 E 盘，就优先 H / D / F / C
+function snapMirrorRoot() {
+  for (const root of ['H:\\', 'D:\\', 'F:\\', 'C:\\']) {
+    try { if (fs.existsSync(root)) return path.join(root, '葵花播放器备份'); } catch (e) { /* ignore */ }
+  }
+  return '';
+}
+function snapPrune(root, keep) {
+  try {
+    const names = fs.readdirSync(root, { withFileTypes: true })
+      .filter((e) => e.isDirectory()).map((e) => e.name).sort().reverse();
+    for (const name of names.slice(keep)) {
+      try { fs.rmSync(path.join(root, name), { recursive: true, force: true }); } catch (e) { /* ignore */ }
+    }
+  } catch (e) { /* ignore */ }
+}
+function makeSnapshot(tag) {
+  const id = (tag ? tag + '-' : '') + snapStamp(new Date());
+  const dir = path.join(SNAP_DIR, id);
+  fs.mkdirSync(dir, { recursive: true });
+  let files = 0, bytes = 0;
+  for (const f of SNAP_FILES) {
+    const s = path.join(DATA_DIR, f);
+    if (fs.existsSync(s) && snapCopyFile(s, path.join(dir, f))) {
+      files += 1;
+      try { bytes += fs.statSync(s).size; } catch (e) { /* ignore */ }
+    }
+  }
+  for (const d of SNAP_DIRS) {
+    const s = path.join(DATA_DIR, d);
+    if (fs.existsSync(s)) files += snapCopyDir(s, path.join(dir, d));
+  }
+  for (const f of SNAP_CORE_FILES) {
+    const s = path.join(DATA_DIR, 'core', f);
+    if (fs.existsSync(s) && snapCopyFile(s, path.join(dir, 'core', f))) {
+      files += 1;
+      try { bytes += fs.statSync(s).size; } catch (e) { /* ignore */ }
+    }
+  }
+  for (const s of SNAP_EXTRA) {
+    if (fs.existsSync(s) && snapCopyFile(s, path.join(dir, 'src', path.basename(s)))) files += 1;
+  }
+  const b = readBuild();
+  const meta = { id, at: nowLocal(), version: b.version || '', sha: b.sha || '', files, bytes };
+  try { fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(meta, null, 2), 'utf8'); } catch (e) { /* ignore */ }
+  snapPrune(SNAP_DIR, SNAP_KEEP_LOCAL);
+  // 硬盘真挂了，本体这份也一起没，所以再往别的盘写一份
+  let mirror = '';
+  const mr = snapMirrorRoot();
+  if (mr) {
+    try {
+      const md = path.join(mr, id);
+      fs.mkdirSync(md, { recursive: true });
+      snapCopyDir(dir, md);
+      snapPrune(mr, SNAP_KEEP_MIRROR);
+      mirror = md;
+    } catch (e) { mirror = ''; }
+  }
+  return { ok: true, id, path: dir, mirror, files, bytes };
+}
+function listSnapshots() {
+  const out = [];
+  try {
+    const names = fs.readdirSync(SNAP_DIR, { withFileTypes: true })
+      .filter((e) => e.isDirectory()).map((e) => e.name).sort().reverse();
+    for (const n of names) {
+      let meta = {};
+      try { meta = JSON.parse(fs.readFileSync(path.join(SNAP_DIR, n, 'manifest.json'), 'utf8')); } catch (e) { /* ignore */ }
+      out.push({ id: n, at: meta.at || '', version: meta.version || '', files: meta.files || 0, bytes: meta.bytes || 0 });
+    }
+  } catch (e) { /* 没有目录就是空的 */ }
+  return out;
+}
+function restoreSnapshot(id) {
+  const src = path.join(SNAP_DIR, id);
+  if (!id || !fs.existsSync(src)) return { ok: false, error: '找不到这份快照' };
+  const safe = String(id).replace(/[^0-9A-Za-z\-]/g, '');
+  if (safe !== id) return { ok: false, error: '快照名不对' };
+  makeSnapshot('before-restore');   // 先把当前状态存一份，恢复错了还能退回来
+  let n = 0;
+  for (const f of SNAP_FILES) {
+    const s = path.join(src, f);
+    if (fs.existsSync(s) && snapCopyFile(s, path.join(DATA_DIR, f))) n += 1;
+  }
+  for (const d of SNAP_DIRS) {
+    const s = path.join(src, d);
+    if (fs.existsSync(s)) n += snapCopyDir(s, path.join(DATA_DIR, d));
+  }
+  for (const f of SNAP_CORE_FILES) {
+    const s = path.join(src, 'core', f);
+    if (fs.existsSync(s) && snapCopyFile(s, path.join(DATA_DIR, 'core', f))) n += 1;
+  }
+  const ss = path.join(src, 'src', 'sites.local.json');
+  if (fs.existsSync(ss) && snapCopyFile(ss, path.join(__dirname, 'sites.local.json'))) n += 1;
+  return { ok: true, files: n };
+}
+// 每天第一次开机自动留一份；一天只做一次，不做成每启动一次写一堆
+function autoSnapshot() {
+  const today = snapStamp(new Date()).slice(0, 8);
+  const items = listSnapshots();
+  if (items.some((s) => s.id.replace(/^before-restore-/, '').slice(0, 8) === today)) return;
+  try { makeSnapshot(''); } catch (e) { /* ignore */ }
+}
+
+ipcMain.handle('snap:make', () => {
+  try { return makeSnapshot(''); } catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('snap:list', () => ({ ok: true, dir: SNAP_DIR, mirror: snapMirrorRoot(), items: listSnapshots() }));
+ipcMain.handle('snap:restore', (_e, req) => {
+  try { return restoreSnapshot((req || {}).id); } catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('snap:open', () => {
+  try { require('electron').shell.openPath(SNAP_DIR); return { ok: true, dir: SNAP_DIR }; } catch (e) { return { ok: false, error: e.message }; }
+});
+
 // ---------- 在线更新（GitHub 同步） ----------
 const BUILD_FILE = path.join(DATA_DIR, 'build.json');
 const SRC_DIR = __dirname;
@@ -2245,6 +2391,8 @@ app.whenReady().then(() => {
     try { prunePicCache(true); } catch (e) { /* ignore */ }
     try { shrinkOldCache(450); } catch (e) { /* ignore */ }
   }, 25000);
+  // 每天第一次开机自动留一份配置快照，排在图片瘦身之后，不去抢启动那几秒
+  setTimeout(() => { try { autoSnapshot(); } catch (e) { /* ignore */ } }, 40000);
   ipcMain.handle('pic:get', async (_e, url) => {
     try {
       if (!/^https?:\/\//i.test(String(url || ''))) return null;

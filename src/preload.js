@@ -48,4 +48,9 @@ contextBridge.exposeInMainWorld('api', {
   crawlLast: () => ipcRenderer.invoke('crawl:last'),
   crawlSeeds: () => ipcRenderer.invoke('crawl:seeds'),
   onCrawlProgress: (fn) => { ipcRenderer.on('crawl:progress', (_e, d) => fn(d)); },
+  // 配置快照：把站点、线路、代理订阅、模块状态打包留一份，硬盘换了也能还原
+  snapMake: () => ipcRenderer.invoke('snap:make'),
+  snapList: () => ipcRenderer.invoke('snap:list'),
+  snapRestore: (id) => ipcRenderer.invoke('snap:restore', { id }),
+  snapOpen: () => ipcRenderer.invoke('snap:open'),
 });
